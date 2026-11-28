@@ -3,6 +3,7 @@ const path = require('path');
 const express = require('express');
 const bodyParser = require('body-parser');
 const { sanitizeMoveOutput } = require('./moveSanitizer');
+const { normalizePositioning, mergePositioning, validateMovePosition, advancePositioning } = require('./positioning');
 const { humanizeResponse } = require('./humanizer');
 const { createMistralClient, describeMistralError } = require('./mistralClient');
 const { CHAT_SCOPE, BATTLE_SCOPE, UGCW_SCOPE, personaScopeFor } = require('./memoryFolders');
@@ -12,6 +13,8 @@ const {
   getLastMessages,
   getCharacterFacts,
   updateCharacterFacts,
+  getRingPositioning,
+  setRingPositioning,
   savePersonProfile,
   getPersonProfile,
   listPersonProfiles,
@@ -229,7 +232,7 @@ function parseMove(message, previousTarget) {
   const m = message.toLowerCase();
 
   // Only treat as a move if it contains a clear attack verb
-  const ATTACK_VERBS = /(punch|jab|elbow|forearm|chop|kick|knee|stomp|slam|suplex|powerbomb|driver|throw|choke|lock|hold|stretch|crank|wrench|strike)/;
+  const ATTACK_VERBS = /(punch|jab|elbow|forearm|chop|kick|knee|stomp|slam|suplex|powerbomb|driver|throw|choke|lock|hold|stretch|crank|wrench|strike|spear|dropkick|clothesline|tackle|ddt|piledriver)/;
   if (!ATTACK_VERBS.test(m)) {
     return { moveType: 'none', target: 'none', repeated: false };
   }
@@ -482,7 +485,10 @@ app.post('/wrestling_bot', async (req, res) => {
     stats,
     previous_target,
     repeated_count,
-    humanize
+    humanize,
+    positioning,
+    user_position,
+    opponent_position
   } = req.body;
 
   const userId = asString(user_id);
@@ -501,14 +507,21 @@ app.post('/wrestling_bot', async (req, res) => {
   const repeatedCount = Math.max(0, Math.floor(parseNumber(repeated_count, 0)));
   const safeStats = normalizeStats(stats);
 
+  let positions = inBattle
+    ? (await getRingPositioning(userId, BATTLE_SCOPE)) || normalizePositioning()
+    : normalizePositioning();
+  positions = mergePositioning(positions, positioning);
+  positions = mergePositioning(positions, { user: user_position, opponent: opponent_position });
+  let movePosition = { checked: false, possible: true, move: null, positions };
   let updatedStats = { ...safeStats };
   let newTarget = previousTarget;
   let newRepeatedCount = repeatedCount;
 
   if (inBattle) {
+    movePosition = validateMovePosition(userMessage, positions);
     const parsed = parseMove(userMessage, previousTarget);
 
-    if (parsed.moveType !== 'none') {
+    if (parsed.moveType !== 'none' && movePosition.possible) {
       const base = getBaseDamage(parsed.moveType);
       let dmg = applyScaling(base, heightInches, weightLbs);
 
@@ -561,8 +574,11 @@ and momentum shifts.`;
   // The damage state is appended during battle even when the caller supplied a
   // custom system_p, so the model always narrates from the opponent's current
   // health / stamina / damage rather than a stale or missing snapshot.
+  const positioningText = (positions.user !== 'unknown' || positions.opponent !== 'unknown')
+    ? `\nCurrent positioning (user/attacker: ${positions.user}; opponent/target: ${positions.opponent}): reject any move that cannot physically be performed from these positions. If the user's move is impossible, say so in character; do not narrate it as successful.${movePosition.possible ? '' : ` Validator: ${movePosition.reason}`}`
+    : '';
   const SYSTEM_PROMPT = inBattle
-    ? `${baseSystemPrompt}\n${damageStateText}`
+    ? `${baseSystemPrompt}\n${damageStateText}${positioningText}`
     : baseSystemPrompt;
 
   // Store user message immediately (same as wrestling_chat), scoped to the
@@ -596,6 +612,19 @@ and momentum shifts.`;
     // remain authoritative for battle responses.
     const humanizedReply = humanizeReply ? humanizeResponse(rawReply) : rawReply;
     const botReply = sanitizeMoveOutput(humanizedReply, updatedStats.stamina);
+    let currentPositions = advancePositioning(
+      userMessage,
+      positions,
+      'user',
+      parseMove(userMessage, previousTarget).moveType !== 'none' && movePosition.possible
+    );
+    currentPositions = advancePositioning(
+      botReply,
+      currentPositions,
+      'opponent',
+      parseMove(botReply).moveType !== 'none'
+    );
+    if (inBattle) await setRingPositioning(userId, currentPositions, BATTLE_SCOPE);
 
     // Store assistant reply (battle scope)
     await storeMessage(userId, botReply, 'assistant', BATTLE_SCOPE);
@@ -619,7 +648,11 @@ and momentum shifts.`;
       updated_stats: updatedStats,
       meta: {
         target: newTarget,
-        repeated_count: newRepeatedCount
+        repeated_count: newRepeatedCount,
+        ...(movePosition.checked ? { move_positioning: movePosition } : {}),
+        ...(inBattle && (currentPositions.user !== 'unknown' || currentPositions.opponent !== 'unknown')
+          ? { current_positioning: currentPositions }
+          : {})
       }
     });
   } catch (error) {
@@ -649,7 +682,10 @@ app.post('/ugcw_rp', async (req, res) => {
     self_trapped,
     opponent_health,
     opponent_stamina,
-    opponent_trapped
+    opponent_trapped,
+    positioning,
+    user_position,
+    opponent_position
   } = req.body;
 
   const userId = asString(user_id);
@@ -682,11 +718,18 @@ app.post('/ugcw_rp', async (req, res) => {
   let updatedSelfState = { ...selfState };
   let incomingDamage = { health: 0, stamina: 0, bodyPart: 0 };
   let outgoingDamage = { health: 0, stamina: 0, bodyPart: 0 };
+  let positions = inBattle
+    ? (await getRingPositioning(userId, UGCW_SCOPE)) || normalizePositioning()
+    : normalizePositioning();
+  positions = mergePositioning(positions, positioning);
+  positions = mergePositioning(positions, { user: user_position, opponent: opponent_position });
+  let movePosition = { checked: false, possible: true, move: null, positions };
 
   if (inBattle) {
+    movePosition = validateMovePosition(userMessage, positions);
     const parsed = parseMove(userMessage);
 
-    if (parsed.moveType !== 'none') {
+    if (parsed.moveType !== 'none' && movePosition.possible) {
       let damage = getBaseDamage(parsed.moveType);
       damage = applyStaminaInfluence(damage, selfState.stamina);
       damage = applyHealthTrappedInfluence(damage, selfState, opponentState);
@@ -735,7 +778,10 @@ Tone & Style:
 Energetic first-person mix of internal thoughts + physical action. Emphasize impact, struggle,
 and momentum shifts.`;
 
-  const SYSTEM_PROMPT = `${baseSystemPrompt}\n${fighterStateText}`;
+  const positioningText = (positions.user !== 'unknown' || positions.opponent !== 'unknown')
+    ? `\nCurrent positioning (user/attacker: ${positions.user}; opponent/target: ${positions.opponent}): reject any move that cannot physically be performed from these positions. If the user's move is impossible, say so in character; do not narrate it as successful.${movePosition.possible ? '' : ` Validator: ${movePosition.reason}`}`
+    : '';
+  const SYSTEM_PROMPT = `${baseSystemPrompt}\n${fighterStateText}${positioningText}`;
 
   try {
     await storeMessage(userId, userMessage, 'user', UGCW_SCOPE);
@@ -798,6 +844,20 @@ and momentum shifts.`;
       }
     }
 
+    let currentPositions = advancePositioning(
+      userMessage,
+      positions,
+      'user',
+      parseMove(userMessage).moveType !== 'none' && movePosition.possible
+    );
+    currentPositions = advancePositioning(
+      botReply,
+      currentPositions,
+      'opponent',
+      parseMove(botReply).moveType !== 'none'
+    );
+    if (inBattle) await setRingPositioning(userId, currentPositions, UGCW_SCOPE);
+
     await storeMessage(userId, botReply, 'assistant', UGCW_SCOPE);
 
     let updatedFacts = characterFacts;
@@ -824,7 +884,11 @@ and momentum shifts.`;
         damage: {
           from_user: incomingDamage,
           from_ai: outgoingDamage
-        }
+        },
+        ...(movePosition.checked ? { move_positioning: movePosition } : {}),
+        ...(inBattle && (currentPositions.user !== 'unknown' || currentPositions.opponent !== 'unknown')
+          ? { current_positioning: currentPositions }
+          : {})
       }
     });
   } catch (error) {

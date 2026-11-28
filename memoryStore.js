@@ -49,6 +49,7 @@
  */
 
 const { MongoClient } = require('mongodb');
+const { normalizePositioning } = require('./positioning');
 const {
   chatFolderNameForUser,
   factsFolderNameForUser,
@@ -370,6 +371,27 @@ async function getCharacterFacts(userId, scope) {
   return doc && doc.character_facts != null ? doc.character_facts : '';
 }
 
+async function getRingPositioning(userId, scope) {
+  const id = String(userId);
+  const folder = await ensureFactsFolder(id, scope);
+  const doc = await folder.findOne({ _id: id }, { projection: { ring_positioning: 1 } });
+  return doc?.ring_positioning ? normalizePositioning(doc.ring_positioning) : null;
+}
+
+async function setRingPositioning(userId, positioning, scope) {
+  const id = String(userId);
+  const now = new Date();
+  const folder = await ensureFactsFolder(id, scope);
+  await folder.updateOne(
+    { _id: id },
+    {
+      $setOnInsert: { user_id: id, created_at: now },
+      $set: { ring_positioning: normalizePositioning(positioning), updated_at: now }
+    },
+    { upsert: true }
+  );
+}
+
 async function updateCharacterFacts(userId, facts, scope) {
   const id = String(userId);
   const now = new Date();
@@ -640,6 +662,8 @@ module.exports = {
   getLastMessages,
   getCharacterFacts,
   updateCharacterFacts,
+  getRingPositioning,
+  setRingPositioning,
   savePersonProfile,
   getPersonProfile,
   listPersonProfiles,

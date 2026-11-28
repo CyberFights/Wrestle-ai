@@ -32,6 +32,7 @@ const API_KEY = 'route-test-key';
 
 const chats = new Map(); // `${userId}|${scope}` → [{ role, content }]
 const facts = new Map(); // `${userId}|${scope}` → string
+const ringPositions = new Map(); // `${userId}|${scope}` → position object
 const calls = { storeMessage: [], getLastMessages: [] };
 
 // Keys the in-memory folders by user + endpoint scope, mirroring the real
@@ -59,6 +60,12 @@ const fakeMemoryStore = {
   },
   async updateCharacterFacts(userId, nextFacts, scope) {
     facts.set(scopeKey(userId, scope), nextFacts);
+  },
+  async getRingPositioning(userId, scope) {
+    return ringPositions.get(scopeKey(userId, scope)) || null;
+  },
+  async setRingPositioning(userId, positioning, scope) {
+    ringPositions.set(scopeKey(userId, scope), { ...positioning });
   }
 };
 
@@ -249,6 +256,20 @@ test('POST /wrestling_bot success contract: response + updated_stats + meta', as
   // both turns were stored, in order
   const stored = calls.storeMessage.filter(c => c.userId === 'stats-user').map(c => c.role);
   assert.deepEqual(stored, ['user', 'assistant']);
+});
+
+test('POST /wrestling_bot skips damage for a positionally impossible move', async () => {
+  const res = await request('POST', '/wrestling_bot', {
+    user_id: 'bot-impossible-position-user',
+    message: 'I suplex you',
+    in_battle: true,
+    positioning: { user: 'standing', opponent: 'seated' },
+    stats: { health: 100, stamina: 100 }
+  });
+
+  assert.equal(res.status, 200);
+  assert.deepEqual(res.body.updated_stats, { health: 100, stamina: 100, head: 0, ribs: 0, arms: 0, legs: 0 });
+  assert.equal(res.body.meta.move_positioning.possible, false);
 });
 
 test('battle damage state is kept in the system prompt even with a custom system_p', async () => {
@@ -477,6 +498,72 @@ test('POST /ugcw_rp applies the AI reply attack to the user fighter, not the opp
   } finally {
     stubReply = previousReply;
   }
+});
+
+test('POST /ugcw_rp remembers a move outcome and checks positioning on the next turn', async () => {
+  const first = await request('POST', '/ugcw_rp', {
+    user_id: 'ugcw-position-memory-user',
+    message: 'I suplex you',
+    in_battle: true
+  });
+  assert.equal(first.status, 200);
+  assert.deepEqual(first.body.meta.current_positioning, { user: 'unknown', opponent: 'grounded' });
+
+  const second = await request('POST', '/ugcw_rp', {
+    user_id: 'ugcw-position-memory-user',
+    message: 'I suplex you again',
+    in_battle: true
+  });
+  assert.equal(second.status, 200);
+  assert.equal(second.body.meta.move_positioning.possible, false);
+  assert.deepEqual(second.body.meta.damage.from_user, { health: 0, stamina: 0, bodyPart: 0 });
+  assert.equal(second.body.meta.current_positioning.opponent, 'grounded');
+});
+
+test('POST /ugcw_rp lets a partial position override correct tracked state', async () => {
+  const userId = 'ugcw-position-override-user';
+  const seeded = await request('POST', '/ugcw_rp', {
+    user_id: userId,
+    message: 'I punch your jaw',
+    in_battle: true,
+    positioning: { user: 'standing', opponent: 'grounded' }
+  });
+  assert.equal(seeded.status, 200);
+
+  const corrected = await request('POST', '/ugcw_rp', {
+    user_id: userId,
+    message: 'I hit you with a suplex',
+    in_battle: true,
+    positioning: { opponent: 'standing' }
+  });
+  assert.equal(corrected.status, 200);
+  assert.equal(corrected.body.meta.move_positioning.possible, true);
+  assert.deepEqual(corrected.body.meta.move_positioning.positions, {
+    user: 'standing',
+    opponent: 'standing'
+  });
+  assert.equal(corrected.body.meta.damage.from_user.health, 12);
+});
+
+test('POST /ugcw_rp rejects a user move that conflicts with supplied positioning', async () => {
+  mistralRequests.length = 0;
+  const res = await request('POST', '/ugcw_rp', {
+    user_id: 'ugcw-impossible-position-user',
+    message: 'I hit you with a suplex',
+    in_battle: true,
+    positioning: { user: 'standing', opponent: 'grounded' },
+    opponent: { health: 100, stamina: 100, trapped: false }
+  });
+
+  assert.equal(res.status, 200);
+  assert.deepEqual(res.body.meta.damage.from_user, { health: 0, stamina: 0, bodyPart: 0 });
+  assert.equal(res.body.meta.opponent.health, 100, 'an impossible move must not deal damage');
+  assert.equal(res.body.meta.move_positioning.checked, true);
+  assert.equal(res.body.meta.move_positioning.possible, false);
+  assert.match(res.body.meta.move_positioning.reason, /opponent to be upright/i);
+  const systemMessage = mistralRequests.at(-1).body.messages.find(m => m.role === 'system');
+  assert.match(systemMessage.content, /Current positioning/);
+  assert.match(systemMessage.content, /do not narrate it as successful/i);
 });
 
 test('POST /ugcw_rp leaves the user fighter untouched when the AI reply has no attack', async () => {

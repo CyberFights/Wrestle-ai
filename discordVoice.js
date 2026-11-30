@@ -36,14 +36,25 @@ function apiBase(value) {
   return url.toString().replace(/\/$/, '');
 }
 
+class VoiceBackendError extends Error {
+  constructor(path, status) {
+    super('Voice backend request failed');
+    this.stage = path === '/voice/stt' ? 'STT' : path === '/voice/tts' ? 'TTS' : 'chat';
+    this.status = Number.isInteger(status) && status >= 400 && status <= 599 ? status : null;
+  }
+}
+
 function createDiscordVoiceBot({ client, config, fetchImpl = fetch, voice = { joinVoiceChannel, createAudioPlayer, createAudioResource, entersState } }) {
   const sessions = new Map();
   const base = apiBase(config.apiUrl);
   const authorization = { Authorization: `Bearer ${config.voiceToken}` };
 
   async function request(path, options, signal) {
-    const response = await fetchImpl(`${base}${path}`, { ...options, signal: AbortSignal.any([signal, AbortSignal.timeout(60000)]) });
-    if (!response.ok) throw new Error('Voice backend request failed');
+    let response;
+    try {
+      response = await fetchImpl(`${base}${path}`, { ...options, signal: AbortSignal.any([signal, AbortSignal.timeout(60000)]) });
+    } catch (_) { throw new VoiceBackendError(path); }
+    if (!response.ok) throw new VoiceBackendError(path, response.status);
     return response;
   }
   function withdraw(session, userId) {
@@ -105,7 +116,12 @@ function createDiscordVoiceBot({ client, config, fetchImpl = fetch, voice = { jo
       done = true; clearTimeout(timer);
       source.destroy(); decoder.destroy();
       try { if (!abort.signal.aborted) await processAudio(session, userId, Buffer.concat(parts, length), abort); }
-      catch (_) { /* No transcript, audio, tokens, or provider errors in logs. */ }
+      catch (error) {
+        if (!abort.signal.aborted && error instanceof VoiceBackendError) {
+          console.warn(`Discord voice ${error.stage} request failed${error.status ? ` (HTTP ${error.status})` : ' (connection or timeout)'}. Check the API service logs.`);
+        }
+        // Never log raw provider errors, transcript, audio, or tokens.
+      }
       finally {
         session.busy = false; session.activeUser = null; session.abort = null;
         session.source = null; session.decoder = null;

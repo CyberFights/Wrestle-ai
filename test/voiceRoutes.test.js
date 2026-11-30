@@ -80,3 +80,52 @@ test('audio upload size is limited before calling the provider', async () => {
   assert.equal(res.status, 413);
   assert.equal(calls.length, beforeCalls);
 });
+
+test('STT returns safe diagnostic categories and upstream status without provider content', async () => {
+  const statuses = [401, 403, 402, 422, 429, 503];
+  const codes = ['provider_auth', 'provider_auth', 'provider_billing', 'provider_request', 'provider_rate_limit', 'provider_unavailable'];
+  const app2 = express();
+  let upstreamStatus = 401;
+  app2.use('/voice', createVoiceRouter({
+    env: { ELEVENLABS_API_KEY: 'super-secret', VOICE_API_TOKEN: token },
+    fetchImpl: async () => ({ ok: false, status: upstreamStatus, text: async () => 'sensitive audio transcript or secret' })
+  }));
+  const server2 = app2.listen(0, '127.0.0.1');
+  await new Promise(resolve => server2.once('listening', resolve));
+  const endpoint = `http://127.0.0.1:${server2.address().port}/voice/stt`;
+  try {
+    for (let i = 0; i < statuses.length; i++) {
+      upstreamStatus = statuses[i];
+      const form = new FormData(); form.append('file', new Blob(['audio'], { type: 'audio/wav' }), 'audio.wav');
+      const response = await fetch(endpoint, { method: 'POST', headers: auth, body: form });
+      assert.equal(response.status, 502);
+      const result = await response.json();
+      assert.equal(result.code, codes[i]);
+      assert.equal(result.upstream_status, statuses[i]);
+      assert.doesNotMatch(JSON.stringify(result), /super-secret|sensitive audio transcript/);
+    }
+  } finally { await new Promise(resolve => server2.close(resolve)); }
+});
+
+test('STT distinguishes timeout, network and malformed responses', async () => {
+  const app2 = express();
+  let mode = 'timeout';
+  app2.use('/voice', createVoiceRouter({ env: { ELEVENLABS_API_KEY: 'key', VOICE_API_TOKEN: token }, fetchImpl: async () => {
+    if (mode === 'timeout') throw Object.assign(new Error('private'), { name: 'TimeoutError' });
+    if (mode === 'network') throw new Error('private');
+    return { ok: true, json: async () => { throw new Error('secret'); } };
+  } }));
+  const server2 = app2.listen(0, '127.0.0.1');
+  await new Promise(resolve => server2.once('listening', resolve));
+  try {
+    for (const [scenario, expected] of [['timeout', 'provider_timeout'], ['network', 'provider_connection'], ['bad-json', 'provider_invalid_response']]) {
+      mode = scenario;
+      const form = new FormData(); form.append('file', new Blob(['audio'], { type: 'audio/wav' }), 'audio.wav');
+      const response = await fetch(`http://127.0.0.1:${server2.address().port}/voice/stt`, { method: 'POST', headers: auth, body: form });
+      assert.equal(response.status, 502);
+      const body = await response.json();
+      assert.equal(body.code, expected);
+      assert.doesNotMatch(JSON.stringify(body), /private|secret/);
+    }
+  } finally { await new Promise(resolve => server2.close(resolve)); }
+});

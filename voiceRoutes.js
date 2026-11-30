@@ -21,6 +21,21 @@ function sanitizeForSpeech(text) {
     .replace(/[ \t]+/g, ' ').trim();
 }
 
+// Never forward provider response bodies: they may contain request data or secrets.
+function sttFailureCode(status) {
+  if (status === 401 || status === 403) return 'provider_auth';
+  if (status === 402) return 'provider_billing';
+  if (status === 429) return 'provider_rate_limit';
+  if (status >= 400 && status < 500) return 'provider_request';
+  return 'provider_unavailable';
+}
+
+function reportSttFailure(res, code, upstreamStatus) {
+  const status = Number.isInteger(upstreamStatus) && upstreamStatus >= 400 && upstreamStatus <= 599 ? upstreamStatus : undefined;
+  console.warn(`ElevenLabs STT failed: ${code}${status ? ` (HTTP ${status})` : ''}`);
+  return res.status(502).json({ error: 'Speech transcription failed.', code, ...(status ? { upstream_status: status } : {}) });
+}
+
 function createVoiceRouter({ env = process.env, fetchImpl = globalThis.fetch } = {}) {
   const router = express.Router();
   const key = env.ELEVENLABS_API_KEY || env.ELEVEN_LABS_API_KEY || '';
@@ -83,11 +98,14 @@ function createVoiceRouter({ env = process.env, fetchImpl = globalThis.fetch } =
         const response = await fetchImpl('https://api.elevenlabs.io/v1/speech-to-text', {
           method: 'POST', signal: AbortSignal.timeout(60000), headers: { 'xi-api-key': key }, body: form
         });
-        if (!response.ok) return res.status(502).json({ error: 'Speech transcription failed.' });
-        const data = await response.json();
-        if (typeof data.text !== 'string') return res.status(502).json({ error: 'Invalid transcription response.' });
+        if (!response.ok) return reportSttFailure(res, sttFailureCode(response.status), response.status);
+        let data;
+        try { data = await response.json(); } catch (_) { return reportSttFailure(res, 'provider_invalid_response'); }
+        if (!data || typeof data.text !== 'string') return reportSttFailure(res, 'provider_invalid_response');
         return res.json({ text: data.text.trim() });
-      } catch (_) { return res.status(502).json({ error: 'Speech transcription failed.' }); }
+      } catch (error) {
+        return reportSttFailure(res, error?.name === 'TimeoutError' ? 'provider_timeout' : 'provider_connection');
+      }
     });
   });
   return router;

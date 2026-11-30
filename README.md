@@ -156,6 +156,19 @@ share secrets. Secure access to the underlying chat API separately: `user_id` al
 not authentication. The worker does not log audio, transcripts or provider error bodies.
 The in-process rate limit described above and ElevenLabs billing still apply.
 
+If voice transcription returns HTTP 502, check the **API service** logs for
+`ElevenLabs STT failed` and the safe diagnostic code (the worker logs only the
+failed stage and HTTP status). `provider_auth` suggests checking the ElevenLabs API key
+and its speech-to-text permissions; `provider_billing` suggests checking account billing;
+`provider_rate_limit` means the provider returned HTTP 429; `provider_request` means a
+provider 4xx response such as 400 or 422, so check `ELEVENLABS_STT_MODEL` and audio input;
+`provider_unavailable` means a provider server error; `provider_connection` or
+`provider_timeout` indicates a network or timeout failure; `provider_invalid_response`
+means the provider returned an unexpected response. These are categories, not a definitive
+diagnosis. Do not share keys, recordings or transcripts when seeking support. The provider
+response body is not logged or forwarded. For STT the default batch model is `scribe_v2`;
+realtime models require a different API and are not supported by this worker.
+
 ## Model compatibility
 
 `mistralClient.js` keeps a small table of what each model accepts, so pointing

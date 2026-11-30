@@ -55,6 +55,12 @@ const fakeMemoryStore = {
     calls.getLastMessages.push({ userId: String(userId), limit, scope, returned });
     return returned;
   },
+  async getChatMemoryEntries(userId, scope) {
+    return [
+      ...(chats.get(scopeKey(userId, scope)) || []).map(row => `[${row.role}] ${row.content}`),
+      ...String(facts.get(scopeKey(userId, scope)) || '').split(/\s*\|\s*/)
+    ];
+  },
   async getCharacterFacts(userId, scope) {
     return facts.get(scopeKey(userId, scope)) || '';
   },
@@ -760,4 +766,39 @@ test('battle routes carry the AI standing position into the next directional att
       stubReply = STUB_REPLY;
     }
   }
+});
+
+test('casual chat recalls relevant same-user memories without importing battle turns or sensitive entries', async () => {
+  const userId = 'cross-memory-user';
+  chats.set(`${userId}|battle`, [
+    { role: 'user', content: 'The championship tournament happened in Toronto.' },
+    { role: 'assistant', content: 'The championship tournament was exciting.' },
+    { role: 'user', content: 'The championship tournament password is swordfish.' },
+    { role: 'user', content: 'We ate pizza at ringside.' }
+  ]);
+  facts.set(`${userId}|ugcw`, 'The championship tournament winner was Nova.');
+  chats.set('another-user|battle', [{ role: 'user', content: 'The championship tournament winner was PRIVATE_OTHER_USER.' }]);
+  const res = await request('POST', '/wrestling_chat', { user_id: userId, message: 'Tell me about the championship tournament.' });
+  assert.equal(res.status, 200);
+  const messages = mistralRequests.at(-1).body.messages;
+  const recall = messages.find(m => m.role === 'system' && m.content.startsWith('Relevant historical excerpts'));
+  assert.ok(recall);
+  assert.match(recall.content, /Toronto/);
+  assert.match(recall.content, /winner was Nova/);
+  assert.doesNotMatch(recall.content, /swordfish|pizza|PRIVATE_OTHER_USER/);
+  assert.match(recall.content, /past roleplay, not the current scene/);
+  assert.deepEqual(messages.filter(m => m.role !== 'system').map(m => m.content), ['Tell me about the championship tournament.']);
+});
+
+test('unrelated battle memories are not recalled into casual conversation', async () => {
+  const userId = 'cross-memory-unrelated';
+  chats.set(`${userId}|battle`, [{ role: 'user', content: 'The championship tournament happened in Toronto.' }]);
+  await request('POST', '/wrestling_chat', { user_id: userId, message: 'How is the weather today?' });
+  assert.equal(mistralRequests.at(-1).body.messages.some(m => m.content.includes('championship tournament')), false);
+});
+
+test('voice routes are mounted and disabled without voice credentials', async () => {
+  const res = await request('POST', '/voice/tts', { text: 'Hello Jax' });
+  assert.equal(res.status, 503);
+  assert.equal(res.body.error, 'Voice service is not configured.');
 });

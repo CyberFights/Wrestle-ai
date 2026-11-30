@@ -575,7 +575,7 @@ and momentum shifts.`;
   // custom system_p, so the model always narrates from the opponent's current
   // health / stamina / damage rather than a stale or missing snapshot.
   const positioningText = (positions.user !== 'unknown' || positions.opponent !== 'unknown')
-    ? `\nCurrent positioning (user/attacker: ${positions.user}; opponent/target: ${positions.opponent}): reject any move that cannot physically be performed from these positions. If the user's move is impossible, say so in character; do not narrate it as successful.${movePosition.possible ? '' : ` Validator: ${movePosition.reason}`}`
+    ? `\nCurrent positioning (user/attacker: ${positions.user}; opponent/target: ${positions.opponent}): These are the positions at the start of the user's action; account for any explicitly described transitions in order. Check the attack's direction, reach and target against them before reacting. Do not assume an attack lands just because it was described: if it cannot reach from the described positions or trajectory, narrate a miss in character without impact; do not narrate it as successful. A downward kick alone does not prove the target is grounded; a jumping attacker can kick a standing target. If details are ambiguous, do not invent a position or an impact.${movePosition.possible ? '' : ` Validator: ${movePosition.reason}`}`
     : '';
   const SYSTEM_PROMPT = inBattle
     ? `${baseSystemPrompt}\n${damageStateText}${positioningText}`
@@ -622,7 +622,7 @@ and momentum shifts.`;
       botReply,
       currentPositions,
       'opponent',
-      parseMove(botReply).moveType !== 'none'
+      false // The AI describes attempts; do not assume they landed.
     );
     if (inBattle) await setRingPositioning(userId, currentPositions, BATTLE_SCOPE);
 
@@ -779,7 +779,7 @@ Energetic first-person mix of internal thoughts + physical action. Emphasize imp
 and momentum shifts.`;
 
   const positioningText = (positions.user !== 'unknown' || positions.opponent !== 'unknown')
-    ? `\nCurrent positioning (user/attacker: ${positions.user}; opponent/target: ${positions.opponent}): reject any move that cannot physically be performed from these positions. If the user's move is impossible, say so in character; do not narrate it as successful.${movePosition.possible ? '' : ` Validator: ${movePosition.reason}`}`
+    ? `\nCurrent positioning (user/attacker: ${positions.user}; opponent/target: ${positions.opponent}): These are the positions at the start of the user's action; account for any explicitly described transitions in order. Check the attack's direction, reach and target against them before reacting. Do not assume an attack lands just because it was described: if it cannot reach from the described positions or trajectory, narrate a miss in character without impact; do not narrate it as successful. A downward kick alone does not prove the target is grounded; a jumping attacker can kick a standing target. If details are ambiguous, do not invent a position or an impact.${movePosition.possible ? '' : ` Validator: ${movePosition.reason}`}`
     : '';
   const SYSTEM_PROMPT = `${baseSystemPrompt}\n${fighterStateText}${positioningText}`;
 
@@ -854,7 +854,7 @@ and momentum shifts.`;
       botReply,
       currentPositions,
       'opponent',
-      parseMove(botReply).moveType !== 'none'
+      false // The AI describes attempts; do not assume they landed.
     );
     if (inBattle) await setRingPositioning(userId, currentPositions, UGCW_SCOPE);
 

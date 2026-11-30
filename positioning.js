@@ -113,7 +113,7 @@ function advancePositioning(message, positioning, actor = 'user', moveLanded = t
   if (actorDescription) next[actorKey] = actorDescription;
   if (targetDescription) next[targetKey] = targetDescription;
 
-  if (moveLanded) {
+  if (moveLanded && !targetDescription) {
     const requirement = classifyPositionRequirement(message);
     if (requirement?.target === 'standing') next[targetKey] = 'grounded';
     if (requirement?.target === 'grounded') next[targetKey] = 'grounded';

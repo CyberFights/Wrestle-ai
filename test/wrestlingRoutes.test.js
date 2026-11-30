@@ -740,3 +740,24 @@ test('a Mistral 503 still surfaces as the same 500 error shape (and leaks no key
     stubStatus = 200;
   }
 });
+
+test('battle routes carry the AI standing position into the next directional attack', async () => {
+  for (const path of ['/wrestling_bot', '/ugcw_rp']) {
+    const userId = `directional-position-${path}`;
+    stubReply = 'I crouch down. I stand up, cracking my knuckles. your turn.';
+    try {
+      const first = await request('POST', path, { user_id: userId, message: 'I watch you.', in_battle: true });
+      assert.equal(first.status, 200);
+      assert.equal(first.body.meta.current_positioning.opponent, 'standing');
+      stubReply = STUB_REPLY;
+      const second = await request('POST', path, { user_id: userId, message: 'I leapt downwards and kicked you in the abs.', in_battle: true });
+      assert.equal(second.status, 200);
+      const prompt = mistralRequests.at(-1).body.messages[0].content;
+      assert.match(prompt, /opponent\/target: standing/);
+      assert.match(prompt, /direction, reach and target/);
+      assert.match(prompt, /do not assume an attack lands/i);
+    } finally {
+      stubReply = STUB_REPLY;
+    }
+  }
+});

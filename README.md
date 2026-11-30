@@ -124,6 +124,25 @@ Requirements:
    The session starter or a server manager can use `/jax leave`. Consent resets when
    the bot disconnects or restarts.
 
+### Deploying the worker on Railway
+
+Use a **separate service** for the worker; do not change the API service's build or
+start settings. Connect it to this repository and select the Dockerfile builder with
+`Dockerfile.worker` as its Dockerfile path. That image installs Node 22 and FFmpeg
+and starts the worker automatically. Set `DISCORD_BOT_TOKEN`, `VOICE_API_TOKEN` and
+`WRESTLE_API_URL` in the worker service's variables. The URL must be the API service's
+HTTPS URL (not the worker URL); localhost is not shared between Railway services. The
+voice token must match the API service's value. Add `DISCORD_GUILD_ID` if registering
+commands to one server. The worker makes outbound connections and does not serve HTTP,
+so it does not need a public domain or an HTTP health check. Deploy the branch/version
+containing `Dockerfile.worker` first.
+
+Startup logs report missing worker variables, an invalid backend URL, missing FFmpeg,
+or a Discord-rejected token without printing secret values. A successful Discord login
+only confirms the worker started; the separately configured API and ElevenLabs endpoints
+must also be running. If an image push fails before startup, retry the Railway deployment;
+that registry failure is distinct from the worker's configuration.
+
 Only opted-in Discord user streams are captured, but another person's voice could be
 picked up by an opted-in speaker's microphone. Make sure everyone present knows the
 conversation is being processed. Speech is sent to ElevenLabs and transcripts to the

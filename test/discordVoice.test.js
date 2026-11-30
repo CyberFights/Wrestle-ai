@@ -96,3 +96,16 @@ test('consented audio uses scoped memory and server-only token for STT and TTS',
   await bot.processAudio(session, 'u', Buffer.alloc(19200), new AbortController());
   assert.equal(calls.length, 3);
 });
+
+test('startup diagnostics identify missing configuration without exposing secrets', () => {
+  const { startupDiagnostic } = require('../discordVoice');
+  const valid = { DISCORD_BOT_TOKEN: 'sensitive-discord-token', VOICE_API_TOKEN: 'sensitive-voice-token-123456', WRESTLE_API_URL: 'https://api.example.com' };
+  assert.match(startupDiagnostic({}, true), /DISCORD_BOT_TOKEN/);
+  assert.match(startupDiagnostic({ DISCORD_BOT_TOKEN: valid.DISCORD_BOT_TOKEN }, true), /VOICE_API_TOKEN/);
+  assert.match(startupDiagnostic({ ...valid, RAILWAY_PROJECT_ID: 'id', WRESTLE_API_URL: '' }, true), /WRESTLE_API_URL/);
+  assert.match(startupDiagnostic({ ...valid, WRESTLE_API_URL: 'http://remote.example' }, true), /HTTPS/);
+  assert.match(startupDiagnostic(valid, false), /FFmpeg/);
+  assert.equal(startupDiagnostic(valid, true), null);
+  const diagnostic = startupDiagnostic({ ...valid, WRESTLE_API_URL: 'https://secret:password@example.com' }, true);
+  assert.doesNotMatch(diagnostic, /secret|password|sensitive/);
+});

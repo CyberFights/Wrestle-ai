@@ -330,6 +330,27 @@ async function getLastMessages(userId, limit = MODEL_HISTORY_LIMIT, scope) {
   return chats.map(chat => ({ role: chat.role, content: chat.message }));
 }
 
+// Retrieve this user's stored entries for relevance filtering in casual chat.
+// This does not mix conversation histories or read any other user's folders.
+async function getChatMemoryEntries(userId, scope) {
+  const id = String(userId);
+  const [chatFolder, factsFolder] = await Promise.all([
+    ensureChatFolder(id, scope), ensureFactsFolder(id, scope)
+  ]);
+  const [chatDoc, factsDoc] = await Promise.all([
+    chatFolder.findOne({ _id: id }, { projection: { chats: 1 } }),
+    factsFolder.findOne({ _id: id }, { projection: { character_facts: 1, matches: 1, key_facts: 1 } })
+  ]);
+  const chats = Array.isArray(chatDoc?.chats) ? chatDoc.chats : [];
+  const facts = factsDoc || {};
+  return [
+    ...chats.filter(row => row && (row.role === 'user' || row.role === 'assistant')).map(row => `[${row.role}] ${row.message}`),
+    ...String(facts.character_facts || '').split(/\s*\|\s*/),
+    ...(Array.isArray(facts.matches) ? facts.matches.map(row => row?.text) : []),
+    ...(Array.isArray(facts.key_facts) ? facts.key_facts.map(row => row?.text) : [])
+  ].filter(text => typeof text === 'string' && text.trim());
+}
+
 // ---------- CHARACTER FACTS (the user's facts folder) ----------
 
 // The app builds its memory string by appending segments like
@@ -660,6 +681,7 @@ module.exports = {
   closeDb,
   storeMessage,
   getLastMessages,
+  getChatMemoryEntries,
   getCharacterFacts,
   updateCharacterFacts,
   getRingPositioning,

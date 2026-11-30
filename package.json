@@ -7,16 +7,21 @@
   "scripts": {
     "start": "node wrestling.js",
     "migrate": "node migrate.js",
-    "test": "node --test"
+    "test": "node --test",
+    "discord:voice": "node discordVoice.js"
   },
   "dependencies": {
+    "@discordjs/voice": "^0.19.2",
     "axios": "^1.6.7",
     "body-parser": "^1.20.2",
+    "discord.js": "^14.28.1",
     "express": "^4.18.2",
     "mammoth": "^1.13.0",
     "mongodb": "^6.21.0",
     "multer": "^2.4.0",
-    "pdf-parse": "^2.4.5"
+    "opusscript": "^0.0.8",
+    "pdf-parse": "^2.4.5",
+    "prism-media": "^1.3.5"
   },
   "devDependencies": {
     "better-sqlite3": "^9.0.0",

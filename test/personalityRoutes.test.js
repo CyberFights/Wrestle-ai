@@ -15,6 +15,7 @@ const API_KEY = 'profile-test-key';
 
 const profiles = new Map(); // `${userId}|${personKey}` → record
 const chats = new Map(); // userId → [{ role, content }]
+let crossMemoryReads = 0;
 
 function personKey(name) {
   return String(name).trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
@@ -31,6 +32,7 @@ const fakeMemoryStore = {
   async getLastMessages(userId, limit = 10) {
     return (chats.get(String(userId)) || []).slice(-limit).map(m => ({ ...m }));
   },
+  async getChatMemoryEntries() { crossMemoryReads += 1; return ['championship tournament from another persona']; },
   async getCharacterFacts() { return ''; },
   async updateCharacterFacts() {},
   async savePersonProfile(userId, personName, record) {
@@ -329,6 +331,7 @@ test('POST /personality_profile analyzes text and saves under the person\'s name
 
 test('POST /wrestling_chat with person_name references saved document memories', async () => {
   mistralRequests.length = 0;
+  const readsBefore = crossMemoryReads;
   const res = await request('POST', '/wrestling_chat', {
     user_id: 'u1',
     person_name: 'Mara Quinn',
@@ -337,6 +340,8 @@ test('POST /wrestling_chat with person_name references saved document memories',
   assert.equal(res.status, 200);
   const sent = mistralRequests[mistralRequests.length - 1];
   const contents = (sent.messages || []).map(m => m.content).join('\n');
+  assert.equal(crossMemoryReads, readsBefore, 'named persona chat must not read shared scopes');
+  assert.doesNotMatch(contents, /championship tournament from another persona/);
   assert.match(contents, /Dad stopped calling/);
   assert.match(contents, /Things you remember from your life/);
 });
@@ -397,6 +402,7 @@ test('POST /personality_profile rejects consent: false and notes privacy otherwi
 
 test('POST /wrestling_chat with person_name does not humanize by default and raises the token cap', async () => {
   mistralRequests.length = 0;
+  const readsBefore = crossMemoryReads;
   const res = await request('POST', '/wrestling_chat', {
     user_id: 'u1',
     person_name: 'Mara Quinn',

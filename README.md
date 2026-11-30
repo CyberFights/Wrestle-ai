@@ -63,6 +63,80 @@ Optional:
 - `PROFILE_SOURCE_ARCHIVE_LIMIT` — max characters of original source text kept per person (default `400000`).
 - `PROFILE_REVISION_LIMIT` — how many prior profile snapshots to keep for rollback (default `20`).
 
+## ElevenLabs voice endpoints (optional)
+
+The API can provide the same ElevenLabs voice configuration used by `jax-nova`, without
+changing the existing `/wrestling_chat` response. Configure these server-side environment
+variables (do not commit them):
+
+- `ELEVENLABS_API_KEY` (also accepts `ELEVEN_LABS_API_KEY`) — ElevenLabs API key.
+- `ELEVENLABS_VOICE_ID` — set this to the **same voice ID configured in Jax Nova**;
+  the server does not guess which account voice is Jax. Required for TTS.
+- `ELEVENLABS_MODEL` — defaults to `eleven_turbo_v2_5`.
+- `ELEVENLABS_STT_MODEL` — defaults to `scribe_v2`.
+- `VOICE_API_TOKEN` — separate, high-entropy server-to-server bearer token, at least
+  24 characters. Both endpoints are disabled unless it and the ElevenLabs key are set.
+
+`POST /voice/stt` accepts multipart form field `file` (audio/webm, ogg, wav, mp3,
+mp4/m4a, aac, or flac; at most 10 MiB) and returns `{ "text": "..." }`. Send that
+text as the `message` to `/wrestling_chat`, then send its `response` to `POST /voice/tts`
+as `{ "text": "..." }`; TTS returns an `audio/mpeg` MP3. This is a turn-based API,
+not a live or streaming call, and does not add a microphone UI. Client apps must manage
+recording, playback, interruptions and their own chat authentication.
+
+Both voice requests require `Authorization: Bearer <VOICE_API_TOKEN>`. Keep this token
+on a trusted backend, not in browser or mobile app code. Use HTTPS and authenticate and
+authorize end users at your gateway; the voice token is shared and does not identify
+individual users or protect the existing chat routes. Voice calls incur ElevenLabs costs.
+There is a shared 30-request/minute **per-process** limit; use a distributed rate limit
+and spending controls at the gateway for multi-instance deployments. Audio and generated
+speech are sent to ElevenLabs; obtain consent and consult its retention/privacy terms.
+The server does not save audio or transcripts through these endpoints, but the chat route
+stores submitted text as usual. Provider errors are returned without sensitive details.
+
+## Discord voice bot (optional)
+
+Run the Discord voice worker as a **separate process** alongside the Wrestle AI API.
+It listens to opted-in speakers in a server voice channel, sends each utterance to the
+ElevenLabs STT endpoint, sends the transcript to `/wrestling_chat`, and plays the
+ElevenLabs TTS reply back to the channel. It is turn-based, not a continuous live call:
+only one utterance at a time is processed; overlapping speech is skipped, and a turn is
+limited to 15 seconds. Discord voice reception is not officially guaranteed by Discord.
+
+Requirements:
+
+1. Node **22.12+** for the Discord voice worker (the API itself still supports Node 18),
+   and FFmpeg installed on the worker's `PATH`. Install the project dependencies normally;
+   the Discord voice encryption dependency must be available for your OS/architecture.
+2. Configure the voice endpoints above, including the exact same `ELEVENLABS_VOICE_ID`
+   as Jax Nova and a strong `VOICE_API_TOKEN`. Start the API.
+3. Create a Discord application and bot, invite it to your server with `bot` and
+   `applications.commands` scopes and permission to **View Channel**, **Connect** and
+   **Speak**. Set `DISCORD_BOT_TOKEN` on the worker, and set `VOICE_API_TOKEN` to the
+   same value as on the API. `WRESTLE_API_URL` defaults to `http://127.0.0.1:8080`;
+   non-local URLs must be HTTPS and protected by a trusted gateway. Optionally set
+   `DISCORD_GUILD_ID` to register commands only on one server (faster than global
+   registration). Never put tokens in frontend code or commit them.
+4. Run `npm run discord:voice`. In Discord, join a server voice channel and use
+   `/jax join`. Each participant who wants Jax to listen must run `/jax listen`, read
+   the private notice, and run `/jax listen` again to opt in. `/jax stop` withdraws
+   consent and cancels that speaker's current turn; leaving the channel also clears it.
+   The session starter or a server manager can use `/jax leave`. Consent resets when
+   the bot disconnects or restarts.
+
+Only opted-in Discord user streams are captured, but another person's voice could be
+picked up by an opted-in speaker's microphone. Make sure everyone present knows the
+conversation is being processed. Speech is sent to ElevenLabs and transcripts to the
+chat model; transcripts and chat responses are stored as chat history. Replies are
+**audible to everyone** in the voice channel. To avoid pulling private chat/persona
+memories into a public call, each speaker gets a separate persistent voice-chat identity
+for each server and channel. Voice-chat memories are therefore public-channel context,
+not the person's existing private chat memory. Filtering and model instructions cannot
+guarantee that a response will not reveal something said in a prior voice turn; do not
+share secrets. Secure access to the underlying chat API separately: `user_id` alone is
+not authentication. The worker does not log audio, transcripts or provider error bodies.
+The in-process rate limit described above and ElevenLabs billing still apply.
+
 ## Model compatibility
 
 `mistralClient.js` keeps a small table of what each model accepts, so pointing
@@ -381,8 +455,7 @@ await fetch(`${apiUrl}/wrestling_bot`, {
 The bot's memory lives in the MongoDB database (the "memory folder"). Inside it, **every
 user gets TWO folder pairs of their own** — one pair per endpoint — so the wrestling
 battle bot and the casual chat bot keep **separate** conversation histories. This is what
-stops a `/wrestling_chat` reply from sounding like the `/wrestling_bot` battle persona
-(and vice versa):
+keeps the `/wrestling_chat` conversation distinct from battle roleplay (and vice versa):
 
 ```
 <database>/                      ← the memory folder
@@ -430,7 +503,23 @@ Each folder holds **one memory file** — a single document keyed by the user id
 Folders and their indexes are created automatically. Because a MongoDB document maxes out
 at 16 MB, the chats file keeps the most recent `MEMORY_CHAT_LIMIT` chats and the facts
 file the most recent `MEMORY_FACT_LIMIT` matches / key facts. Only the **10 most recent
-chats** (`MODEL_HISTORY_LIMIT`) are ever sent to the model, no matter how many are stored.
+chats** (`MODEL_HISTORY_LIMIT`) from the current conversation are sent as conversation turns.
+
+For ordinary `/wrestling_chat`, the server also searches the same user's stored chat,
+`/wrestling_bot`, and `/ugcw_rp` chat and facts files for relevant older entries. It
+sends at most six short, matching excerpts as labeled historical data, not as live
+conversation or an active wrestling match. The lookup uses keyword overlap, so it can
+miss relevant material. Named persona chats remain isolated and use only the selected
+persona's existing profile, memories and conversation; other personas are not searched.
+
+Cross-context excerpts are filtered for common private/sensitive terms, contact details,
+and instruction-like text. **This is best-effort filtering, not a privacy guarantee**:
+unlabeled sensitive information may be missed, and model output cannot be guaranteed.
+Current chat history and its existing character facts, as well as a selected persona's
+profile and memories, still go to the model under the existing rules. Avoid storing secrets
+or sensitive information that must never be sent to the model. Folder isolation relies on
+`user_id`; it is not authentication, so deployments must authenticate and authorize callers
+before trusting that ID.
 
 On startup, any data still stored in an older layout — the old flat `memory` collection or
 the previous single-folder layout (one folder per user holding chats and facts together) —

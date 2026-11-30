@@ -109,3 +109,18 @@ test('startup diagnostics identify missing configuration without exposing secret
   const diagnostic = startupDiagnostic({ ...valid, WRESTLE_API_URL: 'https://secret:password@example.com' }, true);
   assert.doesNotMatch(diagnostic, /secret|password|sensitive/);
 });
+
+test('backend failure reports the failed stage and status without leaking the response', async () => {
+  const client = new EventEmitter();
+  client.guilds = { cache: new Map([['g', { members: { cache: new Map([['u', { voice: { channelId: 'c' } }]]) } }]]) };
+  const voice = {};
+  const bot = createDiscordVoiceBot({ client, config: { apiUrl: 'http://localhost:8080', voiceToken: 'secret-token' }, voice,
+    fetchImpl: async () => ({ ok: false, status: 502, text: async () => 'private text secret-token' }) });
+  const session = { guildId: 'g', channelId: 'c', consented: new Set(['u']), closed: false };
+  await assert.rejects(() => bot.processAudio(session, 'u', Buffer.alloc(19200), new AbortController()), error => {
+    assert.equal(error.stage, 'STT');
+    assert.equal(error.status, 502);
+    assert.doesNotMatch(error.message, /private|secret-token/);
+    return true;
+  });
+});

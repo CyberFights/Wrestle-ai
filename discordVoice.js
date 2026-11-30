@@ -180,9 +180,20 @@ function createDiscordVoiceBot({ client, config, fetchImpl = fetch, voice = { jo
   return { sessions, onInteraction, onVoiceState, close, processAudio };
 }
 
+// Return only predefined, non-secret diagnostics; never print environment
+// values or arbitrary Discord/network errors (which can contain credentials).
+function startupDiagnostic(env, ffmpegAvailable) {
+  if (!env.DISCORD_BOT_TOKEN || !env.DISCORD_BOT_TOKEN.trim()) return 'DISCORD_BOT_TOKEN is missing in the worker service.';
+  if (!env.VOICE_API_TOKEN || env.VOICE_API_TOKEN.length < 24) return 'VOICE_API_TOKEN is missing or shorter than 24 characters in the worker service.';
+  if ((env.RAILWAY_ENVIRONMENT || env.RAILWAY_PROJECT_ID) && !env.WRESTLE_API_URL) return 'WRESTLE_API_URL is required for a separate Railway worker; set it to the HTTPS address of the Wrestle AI API.';
+  try { apiBase(env.WRESTLE_API_URL); } catch (_) { return 'WRESTLE_API_URL must be a valid HTTPS URL (HTTP is allowed only for localhost), without credentials, query or fragment.'; }
+  if (!ffmpegAvailable) return 'FFmpeg is not available on PATH. Install it or deploy the worker using Dockerfile.worker.';
+  return null;
+}
+
 async function main() {
-  if (!process.env.DISCORD_BOT_TOKEN || !process.env.VOICE_API_TOKEN || process.env.VOICE_API_TOKEN.length < 24) throw new Error('DISCORD_BOT_TOKEN and VOICE_API_TOKEN (at least 24 characters) are required.');
-  if (spawnSync('ffmpeg', ['-version'], { stdio: 'ignore' }).status !== 0) throw new Error('FFmpeg must be installed and available on PATH.');
+  const diagnostic = startupDiagnostic(process.env, spawnSync('ffmpeg', ['-version'], { stdio: 'ignore' }).status === 0);
+  if (diagnostic) { console.error(`Discord voice bot could not start: ${diagnostic}`); process.exitCode = 1; return; }
   const client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildVoiceStates] });
   const bot = createDiscordVoiceBot({ client, config: { apiUrl: process.env.WRESTLE_API_URL, voiceToken: process.env.VOICE_API_TOKEN } });
   client.once('clientReady', async () => {
@@ -199,8 +210,15 @@ async function main() {
   });
   const shutdown = () => { for (const session of bot.sessions.values()) bot.close(session); client.destroy(); };
   process.once('SIGTERM', shutdown); process.once('SIGINT', shutdown);
-  await client.login(process.env.DISCORD_BOT_TOKEN);
+  try {
+    await client.login(process.env.DISCORD_BOT_TOKEN);
+  } catch (error) {
+    if (error?.code === 'TokenInvalid') console.error('Discord voice bot could not start: DISCORD_BOT_TOKEN was rejected by Discord.');
+    else console.error('Discord voice bot could not connect to Discord. Check connectivity and bot configuration.');
+    client.destroy();
+    process.exitCode = 1;
+  }
 }
 
 if (require.main === module) main().catch(() => { console.error('Discord voice bot could not start; check configuration.'); process.exitCode = 1; });
-module.exports = { createDiscordVoiceBot, wavFromPcm, voiceMemoryId, apiBase, CONSENT_NOTICE };
+module.exports = { createDiscordVoiceBot, wavFromPcm, voiceMemoryId, apiBase, startupDiagnostic, CONSENT_NOTICE };

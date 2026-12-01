@@ -80,7 +80,14 @@ variables (do not commit them):
 `POST /voice/stt` accepts multipart form field `file` (audio/webm, ogg, wav, mp3,
 mp4/m4a, aac, or flac; at most 10 MiB) and returns `{ "text": "..." }`. Send that
 text as the `message` to `/wrestling_chat`, then send its `response` to `POST /voice/tts`
-as `{ "text": "..." }`; TTS returns an `audio/mpeg` MP3. This is a turn-based API,
+as `{ "text": "..." }`; TTS returns an `audio/mpeg` MP3.
+For expressive audio tags, set `ELEVENLABS_MODEL=eleven_v3`, `eleven_v4`, or
+`eleven_v4_turbo` (subject to account/model availability). The endpoint preserves
+inline square-bracket directions such as `[whispers]` and `[laughs]`; if no direction
+is present, it adds one for a few obvious textual cues (questions, excitement, sadness,
+laughter or whispering). This heuristic can misread intent and is not emotion detection.
+With the default `eleven_turbo_v2_5`, no tags are inferred and recognized tags are removed
+to avoid reading them aloud. Performance varies by model and voice. This is a turn-based API,
 not a live or streaming call, and does not add a microphone UI. Client apps must manage
 recording, playback, interruptions and their own chat authentication.
 

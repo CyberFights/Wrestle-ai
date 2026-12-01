@@ -21,6 +21,24 @@ function sanitizeForSpeech(text) {
     .replace(/[ \t]+/g, ' ').trim();
 }
 
+// Audio tags are supported by Eleven v3/v4, not the legacy turbo v2.5 default.
+// Only infer a direction from clear textual cues; never invent sound effects.
+const AUDIO_TAG_MODEL = /^(?:eleven_v3(?:_conversational)?|eleven_v4(?:_turbo)?)$/;
+const VOICE_TAG = /\[(?:curious|excited|sad|angry|fearful|sarcastic|mischievously|crying|whispers|shouts|sighs|clears throat|mumbles|gasping|hurried|slowly|laughs|giggles|yawn|cough|snicker|sings|woo|fart|strong french accent|slight scottish accent|southern american accent|whispering, nervous|hurried, impatient)\]/ig;
+function prepareSpeech(text, model) {
+  let clean = sanitizeForSpeech(text);
+  if (!AUDIO_TAG_MODEL.test(model)) return clean.replace(VOICE_TAG, '').trim();
+  // Preserve caller-supplied directions, including combinations and inline changes.
+  if (/\[[a-z][a-z ,'-]{0,60}\]/i.test(clean)) return clean;
+  let tag = '';
+  if (/\b(?:whisper|whispers|whispering)\b/i.test(clean)) tag = 'whispers';
+  else if (/\b(?:laugh|laughs|laughing|haha)\b/i.test(clean)) tag = 'laughs';
+  else if (/\b(?:excited|amazing|wonderful)\b/i.test(clean)) tag = 'excited';
+  else if (/\b(?:sorry|sad|grief)\b/i.test(clean)) tag = 'sad';
+  else if (/\?/.test(clean)) tag = 'curious';
+  return tag && clean.length + tag.length + 3 <= MAX_TEXT_CHARS ? `[${tag}] ${clean}` : clean;
+}
+
 // Never forward provider response bodies: they may contain request data or secrets.
 function sttFailureCode(status) {
   if (status === 401 || status === 403) return 'provider_auth';
@@ -69,8 +87,8 @@ function createVoiceRouter({ env = process.env, fetchImpl = globalThis.fetch } =
     if (typeof req.body?.text !== 'string' || req.body.text.length > MAX_TEXT_CHARS) {
       return res.status(400).json({ error: `Text must be a string of at most ${MAX_TEXT_CHARS} characters.` });
     }
-    const text = sanitizeForSpeech(req.body.text);
-    if (!text) return res.status(400).json({ error: 'Text is empty.' });
+    const text = prepareSpeech(req.body.text, model);
+    if (!text || !text.replace(/\[[^\]]+\]/g, '').trim()) return res.status(400).json({ error: 'Text is empty.' });
     try {
       const response = await fetchImpl(`https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}?output_format=mp3_44100_128`, {
         method: 'POST', signal: AbortSignal.timeout(30000),
@@ -111,4 +129,4 @@ function createVoiceRouter({ env = process.env, fetchImpl = globalThis.fetch } =
   return router;
 }
 
-module.exports = { createVoiceRouter, sanitizeForSpeech };
+module.exports = { createVoiceRouter, sanitizeForSpeech, prepareSpeech };

@@ -129,3 +129,33 @@ test('STT distinguishes timeout, network and malformed responses', async () => {
     }
   } finally { await new Promise(resolve => server2.close(resolve)); }
 });
+
+test('expressive models add a conservative direction and preserve inline tags', () => {
+  const { prepareSpeech } = require('../voiceRoutes');
+  assert.equal(prepareSpeech('How are you?', 'eleven_v3'), '[curious] How are you?');
+  assert.equal(prepareSpeech('That is wonderful!', 'eleven_v4_turbo'), '[excited] That is wonderful!');
+  assert.equal(prepareSpeech('[whispers] Quiet. [laughs] Hello!', 'eleven_v3'), '[whispers] Quiet. [laughs] Hello!');
+  assert.equal(prepareSpeech('[whispering, nervous] Quiet.', 'eleven_v4'), '[whispering, nervous] Quiet.');
+  assert.equal(prepareSpeech('How are you?', 'eleven_turbo_v2_5'), 'How are you?');
+  assert.equal(prepareSpeech('[laughs] Hello!', 'eleven_turbo_v2_5'), 'Hello!');
+  assert.equal(prepareSpeech('a'.repeat(2499) + '?', 'eleven_v3').length, 2500);
+});
+
+test('TTS passes tagged text to an expressive ElevenLabs model', async () => {
+  const app2 = express(); app2.use(express.json());
+  let payload;
+  app2.use('/voice', createVoiceRouter({ env: { ELEVENLABS_API_KEY: 'key', VOICE_API_TOKEN: token, ELEVENLABS_VOICE_ID: 'voice', ELEVENLABS_MODEL: 'eleven_v3' }, fetchImpl: async (_url, options) => {
+    payload = JSON.parse(options.body);
+    return { ok: true, arrayBuffer: async () => Buffer.from('audio') };
+  } }));
+  const server2 = app2.listen(0, '127.0.0.1');
+  await new Promise(resolve => server2.once('listening', resolve));
+  try {
+    const url = `http://127.0.0.1:${server2.address().port}/voice/tts`;
+    const send = text => fetch(url, { method: 'POST', headers: { ...auth, 'Content-Type': 'application/json' }, body: JSON.stringify({ text }) });
+    assert.equal((await send('How are you?')).status, 200);
+    assert.equal(payload.text, '[curious] How are you?');
+    assert.equal(payload.model_id, 'eleven_v3');
+    assert.equal((await send('[laughs]')).status, 400);
+  } finally { await new Promise(resolve => server2.close(resolve)); }
+});

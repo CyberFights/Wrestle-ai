@@ -142,8 +142,13 @@ async function extractPdf(buffer) {
       'PDF files need the pdf-parse package. Install it or upload a .txt/.md/.docx copy.'
     );
   }
-  const result = await pdfParse(buffer);
-  return String(result && result.text ? result.text : '').trim();
+  const parser = new pdfParse.PDFParse({ data: new Uint8Array(buffer) });
+  try {
+    const result = await parser.getText({ pageJoiner: '' });
+    return result.text.trim();
+  } finally {
+    await parser.destroy();
+  }
 }
 
 async function extractDocx(buffer) {
@@ -158,6 +163,15 @@ async function extractDocx(buffer) {
   }
   const result = await mammoth.extractRawText({ buffer });
   return String(result && result.value ? result.value : '').trim();
+}
+
+async function readStructuredDocument(extract, buffer, name) {
+  try {
+    return await extract(buffer);
+  } catch (error) {
+    if (error instanceof DocumentExtractError) throw error;
+    throw new DocumentExtractError('INVALID_DOCUMENT', `Could not read ${name}. Upload a valid copy or paste the text.`);
+  }
 }
 
 function isImageOrAudio(filename, mimetype) {
@@ -200,9 +214,9 @@ async function extractDocument({ buffer, filename, mimetype, transcript } = {}) 
 
   let text = '';
   if (wantsPdf) {
-    text = await extractPdf(buffer);
+    text = await readStructuredDocument(extractPdf, buffer, name);
   } else if (wantsDocx) {
-    text = await extractDocx(buffer);
+    text = await readStructuredDocument(extractDocx, buffer, name);
   } else if (ext === '.rtf' || mime === 'application/rtf' || magic === 'rtf') {
     text = stripRtf(decodeText(buffer));
   } else if (ext === '.html' || ext === '.htm' || mime.includes('html')) {

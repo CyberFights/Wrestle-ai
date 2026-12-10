@@ -15,6 +15,9 @@ const {
   getLastMessages,
   getChatMemoryEntries,
   getCharacterFacts,
+  getChatPersonality,
+  saveChatPersonality,
+  deleteChatPersonality,
   updateCharacterFacts,
   getRingPositioning,
   setRingPositioning,
@@ -35,8 +38,11 @@ const {
   analyzePersonDocuments,
   formatMemoriesForModel,
   extractConversationMemories,
+  extractChatPersonality,
+  formatChatPersonality,
   mergeMemories,
   withMemoryBlock,
+  withoutMemoryBlock,
   mergeSystemPrompts,
   buildConsistencyReminder,
   filterProfileForPrompt,
@@ -58,6 +64,14 @@ if (!MISTRAL_API_KEY) throw new Error('MISTRAL_API_KEY env variable not set');
 // error descriptions. IMPORTANT: never log a raw axios error object — it
 // contains config.headers.Authorization, i.e. the API key.
 const mistral = createMistralClient({ apiKey: MISTRAL_API_KEY });
+
+// Lightweight optional analysis must not use the long document timeout or
+// spend multiple retries delaying a normal chat response.
+const personalityMistral = createMistralClient({
+  apiKey: MISTRAL_API_KEY,
+  timeoutMs: parsePositiveInt(process.env.CHAT_PERSONALITY_TIMEOUT_MS, 5000),
+  maxRetries: 0
+});
 
 const app = express();
 
@@ -512,9 +526,14 @@ app.post('/wrestling_bot', async (req, res) => {
   const repeatedCount = Math.max(0, Math.floor(parseNumber(repeated_count, 0)));
   const safeStats = normalizeStats(stats);
 
-  let positions = inBattle
-    ? (await getRingPositioning(userId, BATTLE_SCOPE)) || normalizePositioning()
-    : normalizePositioning();
+  let positions = normalizePositioning();
+  if (inBattle) {
+    try {
+      positions = (await getRingPositioning(userId, BATTLE_SCOPE)) || positions;
+    } catch (error) {
+      return res.status(500).json({ error: 'Database error', details: error.message });
+    }
+  }
   positions = mergePositioning(positions, positioning);
   positions = mergePositioning(positions, { user: user_position, opponent: opponent_position });
   let movePosition = { checked: false, possible: true, move: null, positions };
@@ -588,18 +607,15 @@ and momentum shifts.`;
 
   // Store user message immediately (same as wrestling_chat), scoped to the
   // battle endpoint so it never leaks into casual chat.
+  // Read history after saving the current turn so it appears exactly once.
+  let chatHistory, characterFacts;
   try {
     await storeMessage(userId, userMessage, 'user', BATTLE_SCOPE);
+    chatHistory = await getLastMessages(userId, MODEL_HISTORY_LIMIT, BATTLE_SCOPE);
+    characterFacts = await getCharacterFacts(userId, BATTLE_SCOPE);
   } catch (error) {
     return res.status(500).json({ error: 'Database error', details: error.message });
   }
-
-  // Load conversation history + memory.
-  // Only the 10 most recent messages (MODEL_HISTORY_LIMIT) are sent to the
-  // model — and since storeMessage() above already saved the current message,
-  // the history ends with it: do NOT append `message` again here.
-  const chatHistory = await getLastMessages(userId, MODEL_HISTORY_LIMIT, BATTLE_SCOPE);
-  const characterFacts = await getCharacterFacts(userId, BATTLE_SCOPE);
 
   const messages = [
     { role: 'system', content: SYSTEM_PROMPT }
@@ -723,9 +739,14 @@ app.post('/ugcw_rp', async (req, res) => {
   let updatedSelfState = { ...selfState };
   let incomingDamage = { health: 0, stamina: 0, bodyPart: 0 };
   let outgoingDamage = { health: 0, stamina: 0, bodyPart: 0 };
-  let positions = inBattle
-    ? (await getRingPositioning(userId, UGCW_SCOPE)) || normalizePositioning()
-    : normalizePositioning();
+  let positions = normalizePositioning();
+  if (inBattle) {
+    try {
+      positions = (await getRingPositioning(userId, UGCW_SCOPE)) || positions;
+    } catch (error) {
+      return res.status(500).json({ error: 'Database error', details: error.message });
+    }
+  }
   positions = mergePositioning(positions, positioning);
   positions = mergePositioning(positions, { user: user_position, opponent: opponent_position });
   let movePosition = { checked: false, possible: true, move: null, positions };
@@ -788,14 +809,15 @@ and momentum shifts.`;
     : '';
   const SYSTEM_PROMPT = `${baseSystemPrompt}\n${fighterStateText}${positioningText}`;
 
+  // Read history after saving the current turn so it appears exactly once.
+  let chatHistory, characterFacts;
   try {
     await storeMessage(userId, userMessage, 'user', UGCW_SCOPE);
+    chatHistory = await getLastMessages(userId, MODEL_HISTORY_LIMIT, UGCW_SCOPE);
+    characterFacts = await getCharacterFacts(userId, UGCW_SCOPE);
   } catch (error) {
     return res.status(500).json({ error: 'Database error', details: error.message });
   }
-
-  const chatHistory = await getLastMessages(userId, MODEL_HISTORY_LIMIT, UGCW_SCOPE);
-  const characterFacts = await getCharacterFacts(userId, UGCW_SCOPE);
 
   const messages = [
     { role: 'system', content: SYSTEM_PROMPT }
@@ -943,27 +965,27 @@ function parseConsent(value) {
   return parseOptionalBoolean(value, null);
 }
 
-function profileResponse(saved, extras = {}) {
+function profileResponse(saved, meta = {}) {
   const memories = Array.isArray(saved.memories)
     ? saved.memories
     : (saved.profile && Array.isArray(saved.profile.memories) ? saved.profile.memories : []);
   return {
     person_name: saved.person_name,
     person_key: saved.person_key,
-    profile: extras.profile || saved.profile,
-    memories: extras.memories || memories,
-    system_prompt: extras.system_prompt != null ? extras.system_prompt : saved.system_prompt,
-    sources: extras.sources || saved.sources || [],
+    profile: saved.profile,
+    memories,
+    system_prompt: saved.system_prompt,
+    sources: saved.sources || [],
     privacy_notice: PRIVACY_NOTICE,
     consent: saved.consent === undefined ? null : saved.consent,
     meta: {
       memory_folder: 'profiles',
       created_at: saved.created_at,
       updated_at: saved.updated_at,
-      memory_count: (extras.memories || memories).length,
+      memory_count: memories.length,
       revision_count: Array.isArray(saved.revisions) ? saved.revisions.length : 0,
       source_archive_count: Array.isArray(saved.source_archive) ? saved.source_archive.length : 0,
-      ...extras.meta
+      ...meta
     }
   };
 }
@@ -1033,17 +1055,11 @@ app.post('/personality_profile', acceptProfileUploads, async (req, res) => {
     const saved = await savePersonProfile(userId, savedName, {
       ...result,
       documents,
-      consent: consent === true ? true : null
+      ...(consent === true ? { consent } : {})
     });
     return res.json(profileResponse(saved, {
-      profile: result.profile,
-      memories: result.memories || [],
-      system_prompt: result.system_prompt,
-      sources: result.sources,
-      meta: {
-        merged: Boolean(priorProfile),
-        truncated: Boolean(result.truncated)
-      }
+      merged: Boolean(priorProfile),
+      truncated: Boolean(result.truncated)
     }));
   } catch (error) {
     if (error instanceof DocumentExtractError) {
@@ -1107,7 +1123,7 @@ app.patch('/personality_profile', async (req, res) => {
       profile: parseObject(body.profile, undefined) || body.profile,
       memories: body.memories,
       system_prompt: body.system_prompt,
-      consent: parseConsent(body.consent)
+      consent: Object.hasOwn(body, 'consent') ? parseConsent(body.consent) : undefined
     });
     if (!saved) return res.status(404).json({ error: 'No profile saved for that person.' });
     return res.json(profileResponse(saved));
@@ -1168,9 +1184,13 @@ app.post('/personality_profile/restore', async (req, res) => {
   const body = req.body || {};
   const userId = asString(body.user_id).trim();
   const personName = asString(body.person_name || body.name).trim();
-  const index = body.revision_index != null ? body.revision_index : body.index;
+  const rawIndex = body.revision_index ?? body.index;
+  const index = typeof rawIndex === 'string' && /^\d+$/.test(rawIndex.trim()) ? Number(rawIndex) : rawIndex;
   if (!userId || !personName || index == null) {
     return res.status(400).json({ error: 'Missing user_id, person_name, or revision_index.' });
+  }
+  if (!Number.isSafeInteger(index) || index < 0) {
+    return res.status(400).json({ error: 'revision_index must be a non-negative integer.' });
   }
   try {
     const saved = await restorePersonProfileRevision(userId, personName, index);
@@ -1178,6 +1198,29 @@ app.post('/personality_profile/restore', async (req, res) => {
     return res.json(profileResponse(saved));
   } catch (error) {
     return res.status(500).json({ error: 'Database error', details: error.message });
+  }
+});
+
+app.get('/wrestling_chat/personality', async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const userId = asString(req.query.user_id);
+  if (!userId.trim()) return res.status(400).json({ error: 'Missing user_id.' });
+  try {
+    return res.json({ key_info: await getChatPersonality(userId) });
+  } catch {
+    return res.status(500).json({ error: 'Could not read chat personality.' });
+  }
+});
+
+app.delete('/wrestling_chat/personality', async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const userId = asString(req.body?.user_id || req.query.user_id);
+  if (!userId.trim()) return res.status(400).json({ error: 'Missing user_id.' });
+  try {
+    await deleteChatPersonality(userId);
+    return res.json({ deleted: true });
+  } catch {
+    return res.status(500).json({ error: 'Could not delete chat personality.' });
   }
 });
 
@@ -1190,7 +1233,8 @@ app.post('/wrestling_chat', async (req, res) => {
     person_name,
     persona,
     person,
-    learn_from_chat
+    learn_from_chat,
+    learn_personality
   } = req.body;
   const userId = asString(user_id);
   const userMessage = asString(message);
@@ -1200,9 +1244,10 @@ app.post('/wrestling_chat', async (req, res) => {
     ? parseOptionalBoolean(humanize, false)
     : shouldHumanizeResponse(humanize);
   const learnFromChat = parseOptionalBoolean(learn_from_chat, false);
+  const learnPersonality = parseOptionalBoolean(learn_personality, false);
   const chatScope = personName ? personaScopeFor(personName) : CHAT_SCOPE;
 
-  if (!userId || !userMessage) return res.status(400).json({ error: 'Missing user_id or message.' });
+  if (!userId.trim() || !userMessage) return res.status(400).json({ error: 'Missing user_id or message.' });
 
   let personaRecord = null;
   if (personName) {
@@ -1224,21 +1269,19 @@ My creator is Jeremy. If asked about databases, I clearly state that I do not ha
 
   const personaPrompt = personaRecord && personaRecord.system_prompt ? personaRecord.system_prompt : '';
   const SYSTEM_PROMPT = personName
-    ? mergeSystemPrompts(personaPrompt, systemPrompt)
+    ? mergeSystemPrompts(withoutMemoryBlock(personaPrompt), systemPrompt)
     : (systemPrompt && systemPrompt.trim().length ? systemPrompt : JAX_PROMPT);
 
 
+  // Read history after saving the current turn so it appears exactly once.
+  let chatHistory, characterFacts;
   try {
     await storeMessage(userId, userMessage, 'user', chatScope);
+    chatHistory = await getLastMessages(userId, MODEL_HISTORY_LIMIT, chatScope);
+    characterFacts = personaRecord ? '' : await getCharacterFacts(userId, CHAT_SCOPE);
   } catch (error) {
     return res.status(500).json({ error: 'Database error', details: error.message });
   }
-
-  // Only the 10 most recent messages (MODEL_HISTORY_LIMIT) are sent to the
-  // model, ending with the message just stored above. Persona chats use a
-  // dedicated folder so they never mix with Jax / battle / ugcw history.
-  const chatHistory = await getLastMessages(userId, MODEL_HISTORY_LIMIT, chatScope);
-  const characterFacts = personaRecord ? '' : await getCharacterFacts(userId, CHAT_SCOPE);
 
   const messages = [
     { role: 'system', content: SYSTEM_PROMPT }
@@ -1247,6 +1290,23 @@ My creator is Jeremy. If asked about databases, I clearly state that I do not ha
   if (modelMemory) {
     messages.push({ role: 'system', content: `Memory: ${modelMemory}` });
   }
+  if (learnPersonality) {
+    let keyInfo;
+    try {
+      keyInfo = await getChatPersonality(userId);
+      const learned = await extractChatPersonality({ mistral: personalityMistral, message: userMessage });
+      if (Object.keys(learned).length) {
+        await saveChatPersonality(userId, learned);
+        keyInfo = { ...keyInfo, ...learned };
+      }
+    } catch {
+      // A failed extraction or save must not stop the reply or erase prior notes.
+      console.warn('Chat personality learning unavailable; continuing with any saved observations.');
+    }
+    const personalityContext = formatChatPersonality(keyInfo);
+    if (personalityContext) messages.push({ role: 'system', content: personalityContext });
+  }
+
   let personaMemories = [];
   if (personaRecord) {
     personaMemories = Array.isArray(personaRecord.memories)
@@ -1314,7 +1374,7 @@ My creator is Jeremy. If asked about databases, I clearly state that I do not ha
         if (learned.length) {
           const memories = mergeMemories(personaMemories, learned);
           const nextPrompt = withMemoryBlock(
-            String(personaRecord.system_prompt || SYSTEM_PROMPT).replace(/\nThings you remember from your life[\s\S]*$/, ''),
+            withoutMemoryBlock(personaRecord.system_prompt || SYSTEM_PROMPT),
             memories
           );
           await savePersonProfile(userId, personName, {

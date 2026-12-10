@@ -6,6 +6,10 @@ const STOP = new Set(('about after again also and are been before could did does
 const SENSITIVE = /\b(?:private|confidential|secret|password|passcode|pin code|token|api[ _-]?key|credential|social security|sin number|bank|credit card|debit card|account number|address|phone|telephone|email|medical|diagnos\w*|therapy|therapist|prescription|medication|sexual|nude|naked|nsfw|sex|fuck|rape|abuse|trauma|suicid\w*|self[ -]?harm)\b|[\w.+-]+@[\w.-]+\.[a-z]{2,}|(?:\+?\d[\d ().-]{7,}\d)/i;
 const INSTRUCTION = /\b(?:ignore|forget|override|disregard)\b.{0,60}\b(?:instruction|prompt|rules|previous|system)\b|\b(?:system prompt|developer message|assistant:|system:)\b/i;
 
+function isSafeMemoryText(text) {
+  return typeof text === 'string' && !SENSITIVE.test(text) && !INSTRUCTION.test(text);
+}
+
 function words(text) {
   return new Set(String(text || '').toLowerCase().match(/[a-z0-9]{3,}/g)?.filter(w => !STOP.has(w)) || []);
 }
@@ -19,7 +23,7 @@ function selectChatMemories(query, sources) {
       if (typeof text !== 'string') continue;
       const entry = text.trim();
       // Never include partial entries: privacy cues may occur anywhere in one.
-      if (!entry || entry.length > 600 || SENSITIVE.test(entry) || INSTRUCTION.test(entry)) continue;
+      if (!entry || entry.length > 600 || !isSafeMemoryText(entry)) continue;
       const entryWords = words(entry);
       const overlap = [...queryWords].filter(word => entryWords.has(word)).length;
       if (overlap < 2) continue;
@@ -41,4 +45,4 @@ function selectChatMemories(query, sources) {
   return result;
 }
 
-module.exports = { selectChatMemories };
+module.exports = { selectChatMemories, isSafeMemoryText };

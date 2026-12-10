@@ -50,6 +50,7 @@
 
 const { MongoClient } = require('mongodb');
 const { normalizePositioning } = require('./positioning');
+const { withMemoryBlock, withoutMemoryBlock, normalizeChatPersonality } = require('./personalityProfile');
 const {
   chatFolderNameForUser,
   factsFolderNameForUser,
@@ -59,7 +60,8 @@ const {
   isChatFolderName,
   isFactsFolderName,
   isProfilesFolderName,
-  BATTLE_SCOPE
+  BATTLE_SCOPE,
+  CHAT_SCOPE
 } = require('./memoryFolders');
 
 const MONGO_URL =
@@ -392,6 +394,34 @@ async function getCharacterFacts(userId, scope) {
   return doc && doc.character_facts != null ? doc.character_facts : '';
 }
 
+// Speaker observations belong to the caller's casual scope, never to the
+// character/persona being played or to memory shared with other endpoints.
+async function getChatPersonality(userId) {
+  const id = String(userId);
+  const folder = await ensureFactsFolder(id, CHAT_SCOPE);
+  const doc = await folder.findOne({ _id: id }, { projection: { chat_personality: 1 } });
+  return normalizeChatPersonality(doc?.chat_personality);
+}
+
+async function saveChatPersonality(userId, keyInfo) {
+  const notes = normalizeChatPersonality(keyInfo);
+  const entries = Object.entries(notes).map(([key, note]) => [`chat_personality.${key}`, note]);
+  if (!entries.length) return;
+  const id = String(userId);
+  const now = new Date();
+  const folder = await ensureFactsFolder(id, CHAT_SCOPE);
+  await folder.updateOne({ _id: id }, {
+    $setOnInsert: { user_id: id, created_at: now },
+    $set: { ...Object.fromEntries(entries), updated_at: now }
+  }, { upsert: true });
+}
+
+async function deleteChatPersonality(userId) {
+  const id = String(userId);
+  const folder = await ensureFactsFolder(id, CHAT_SCOPE);
+  await folder.updateOne({ _id: id }, { $unset: { chat_personality: '' } });
+}
+
 async function getRingPositioning(userId, scope) {
   const id = String(userId);
   const folder = await ensureFactsFolder(id, scope);
@@ -517,7 +547,13 @@ async function savePersonProfile(userId, personName, record) {
       : (record && record.profile && Array.isArray(record.profile.memories) ? record.profile.memories : [])
   );
   const profile = record && record.profile ? { ...record.profile } : {};
-  if (!Array.isArray(profile.memories)) profile.memories = memories;
+  profile.memories = memories;
+  const originalPrompt = String(record?.system_prompt ?? '');
+  const basePrompt = withoutMemoryBlock(originalPrompt);
+  // Keep the exported copy in sync when editing an existing generated prompt.
+  const systemPrompt = basePrompt !== originalPrompt.trim()
+    ? withMemoryBlock(basePrompt, memories)
+    : originalPrompt;
   const incomingArchive = Array.isArray(record && record.source_archive)
     ? record.source_archive
     : (Array.isArray(record && record.documents) ? record.documents : []);
@@ -545,7 +581,7 @@ async function savePersonProfile(userId, personName, record) {
     person_name: name,
     profile,
     memories,
-    system_prompt: record && record.system_prompt != null ? String(record.system_prompt) : '',
+    system_prompt: systemPrompt,
     sources: Array.isArray(record && record.sources) ? record.sources : [],
     source_archive,
     revisions,
@@ -628,10 +664,11 @@ async function deletePersonMemory(userId, personName, memoryId) {
 }
 
 async function restorePersonProfileRevision(userId, personName, index) {
+  if (!Number.isSafeInteger(index) || index < 0) return null;
   const existing = await getPersonProfile(userId, personName);
   if (!existing) return null;
   const revisions = existing.revisions || [];
-  const rev = revisions[Number(index)];
+  const rev = revisions[index];
   if (!rev) return null;
   return savePersonProfile(userId, existing.person_name, {
     profile: rev.profile,
@@ -683,6 +720,9 @@ module.exports = {
   getLastMessages,
   getChatMemoryEntries,
   getCharacterFacts,
+  getChatPersonality,
+  saveChatPersonality,
+  deleteChatPersonality,
   updateCharacterFacts,
   getRingPositioning,
   setRingPositioning,

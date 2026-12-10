@@ -25,7 +25,6 @@ const Module = require('module');
 
 const { DEFAULT_MODEL } = require('../mistralClient');
 
-const PORT = 18991;
 const API_KEY = 'route-test-key';
 
 // ---------- in-memory memoryStore stand-in (same API as memoryStore.js) ----------
@@ -41,6 +40,11 @@ function scopeKey(userId, scope) {
   return `${String(userId)}|${scope}`;
 }
 
+const failingReads = new Map();
+function checkRead(userId, method) {
+  if (failingReads.get(userId) === method) throw new Error('Storage unavailable in test');
+}
+
 const fakeMemoryStore = {
   MODEL_HISTORY_LIMIT: 10,
   async initDb() {},
@@ -51,6 +55,7 @@ const fakeMemoryStore = {
     chats.get(id).push({ role, content: message });
   },
   async getLastMessages(userId, limit = 10, scope) {
+    checkRead(userId, 'getLastMessages');
     const returned = (chats.get(scopeKey(userId, scope)) || []).slice(-limit).map(m => ({ ...m }));
     calls.getLastMessages.push({ userId: String(userId), limit, scope, returned });
     return returned;
@@ -62,12 +67,14 @@ const fakeMemoryStore = {
     ];
   },
   async getCharacterFacts(userId, scope) {
+    checkRead(userId, 'getCharacterFacts');
     return facts.get(scopeKey(userId, scope)) || '';
   },
   async updateCharacterFacts(userId, nextFacts, scope) {
     facts.set(scopeKey(userId, scope), nextFacts);
   },
   async getRingPositioning(userId, scope) {
+    checkRead(userId, 'getRingPositioning');
     return ringPositions.get(scopeKey(userId, scope)) || null;
   },
   async setRingPositioning(userId, positioning, scope) {
@@ -101,7 +108,7 @@ const mistralStub = http.createServer((req, res) => {
 function requestRaw(method, path, rawBody, headers = { 'Content-Type': 'application/json' }) {
   return new Promise((resolve, reject) => {
     const req = http.request(
-      { host: '127.0.0.1', port: PORT, path, method, headers },
+      { host: '127.0.0.1', port: server.address().port, path, method, headers, signal: AbortSignal.timeout(2000) },
       res => {
         let raw = '';
         res.on('data', chunk => { raw += chunk; });
@@ -157,7 +164,7 @@ before(async () => {
 
   const { app } = require('../wrestling.js');
   await new Promise(resolve => {
-    server = app.listen(PORT, '127.0.0.1', resolve);
+    server = app.listen(0, '127.0.0.1', resolve);
   });
 });
 
@@ -801,4 +808,26 @@ test('voice routes are mounted and disabled without voice credentials', async ()
   const res = await request('POST', '/voice/tts', { text: 'Hello Jax' });
   assert.equal(res.status, 503);
   assert.equal(res.body.error, 'Voice service is not configured.');
+});
+
+test('database read errors return a JSON 500 without calling Mistral', async t => {
+  for (const path of ['/wrestling_bot', '/ugcw_rp', '/wrestling_chat']) {
+    const methods = ['getLastMessages', 'getCharacterFacts'];
+    if (path !== '/wrestling_chat') methods.push('getRingPositioning');
+    for (const method of methods) {
+      await t.test(`${path}: ${method}`, async () => {
+        const id = `read-failure-${method}-${path}`;
+        failingReads.set(id, method);
+        try {
+          const before = mistralRequests.length;
+          const res = await request('POST', path, { user_id: id, message: 'Test', in_battle: true });
+          assert.equal(res.status, 500);
+          assert.equal(res.body.error, 'Database error');
+          assert.equal(mistralRequests.length, before);
+        } finally {
+          failingReads.delete(id);
+        }
+      });
+    }
+  }
 });

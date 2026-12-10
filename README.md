@@ -5,6 +5,12 @@ Custom Mistral-powered wrestling roleplay AI server.
 Uses a **MongoDB** database (via the official `mongodb` driver) — designed to run on
 [Railway](https://railway.app) with its MongoDB database.
 
+## Requirements
+
+Use Node.js **22.12 or newer** (the minimum supported by the installed dependencies).
+Run `npm ci` to install dependencies and `npm test` to run the local test suite.
+The tests do not require live API credentials.
+
 ## Environment variables
 
 - `MONGO_URL` — MongoDB connection string, e.g. `mongodb://mongo:password@host:27017`.
@@ -60,6 +66,7 @@ Optional:
 - `PROFILE_MEMORY_LIMIT` — max extracted memories stored per person (default `200`).
 - `PROFILE_MEMORY_CHAR_LIMIT` — how many characters of those memories are sent to the model (default `6000`).
 - `PERSONA_CHAT_MAX_TOKENS` — model reply token cap when `/wrestling_chat` uses `person_name` (default `800`).
+- `CHAT_PERSONALITY_TIMEOUT_MS` — timeout for the optional per-turn personality analysis (default `5000`; no retries).
 - `PROFILE_SOURCE_ARCHIVE_LIMIT` — max characters of original source text kept per person (default `400000`).
 - `PROFILE_REVISION_LIMIT` — how many prior profile snapshots to keep for rollback (default `20`).
 
@@ -112,8 +119,7 @@ limited to 15 seconds. Discord voice reception is not officially guaranteed by D
 
 Requirements:
 
-1. Node **22.12+** for the Discord voice worker (the API itself still supports Node 18),
-   and FFmpeg installed on the worker's `PATH`. Install the project dependencies normally;
+1. Node **22.12+** and FFmpeg installed on the worker's `PATH`. Install the project dependencies normally;
    the Discord voice encryption dependency must be available for your OS/architecture.
 2. Configure the voice endpoints above, including the exact same `ELEVENLABS_VOICE_ID`
    as Jax Nova and a strong `VOICE_API_TOKEN`. Start the API.
@@ -354,6 +360,43 @@ stored for a caller with `GET /personality_profiles?user_id=…`.
 
 A browser form lives at **`GET /personality`**: drop a document (or paste the text), preview
 what the page can read, then save through `POST /personality_profile`.
+
+## Learn about the speaker from `/wrestling_chat`
+
+Send `learn_personality: true` to opt in to analyzing the speaker's current message
+and using their saved observations before replying. No document or existing
+profile is required. Use a stable, authenticated `user_id` for the same speaker:
+
+```json
+{
+  "user_id": "your-user-id",
+  "message": "I usually prefer short, direct answers. I enjoy baking bread.",
+  "learn_personality": true
+}
+```
+
+The profiler looks for explicitly stated communication style, preferences,
+interests, values, and habits. It saves at most one short note per category as
+`key_info`, updating just the categories for which the new message provides
+support. It checks that the model can point to an exact quote in the message,
+but only saves the note, not the quote, in the speaker profile. This is for
+non-clinical personalization, not diagnosis. The analysis uses only the current
+speaker message, not earlier turns or AI messages. It makes one additional
+Mistral call for eligible messages; if analysis fails, the chat still replies
+and can use previously saved notes. The reply shape is unchanged: `{ "response": "..." }`.
+
+- `GET /wrestling_chat/personality?user_id=…` returns `{ "key_info": { ... } }`
+  (empty when there are no saved notes).
+- `DELETE /wrestling_chat/personality?user_id=…` clears learned notes without
+  deleting ordinary chat history. Future opted-in turns can learn new notes.
+- Omit `learn_personality` or set it to `false` to skip learning **and** skip using
+  these notes for that turn. Normal chat history and memory still work as before.
+
+`person_name` still selects the persona the bot plays. `learn_from_chat` is the
+separate, existing option for adding biographical memories to that named persona;
+`learn_personality` never modifies the named persona. Only enable speaker learning
+with the speaker's permission. Deploy these routes behind an authenticated gateway
+that binds `user_id` to the caller; a supplied `user_id` is not authentication.
 
 ## Troubleshooting common logs
 

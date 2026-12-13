@@ -43,6 +43,7 @@ const MEMORY_TYPES = new Set([
 ]);
 const MEMORY_BLOCK_HEADER = 'Things you remember from your life (treat these as your own past; reference them when they matter; do not invent extra biographical facts; if a memory is marked disputed, do not treat both versions as settled fact):';
 const PERSONA_CLOSING_INSTRUCTIONS = 'If you do not know something, respond the way this person would — guess, dodge, joke, or admit it in their voice. Never narrate stage directions or describe yourself in the third person. When a question touches something you remember, use those memories instead of inventing a new past.';
+const HUMAN_VOICE_REMINDER = 'Talk like a real person, not an essay: mix short and long sentences, use contractions and fragments, vary your openers, and let your speech patterns (catchphrases, quirks, example lines above) show through. Never use formal AI filler ("furthermore", "moreover", "delve", "it is important to note", "as an AI") or a perfect list structure unless this person would.';
 const IMPORTANCE_RANK = { high: 3, medium: 2, low: 1 };
 
 const ANALYST_SYSTEM_PROMPT = `You are Psychologist, a clinical and research psychologist specializing in personality, motivation, trauma, and group dynamics. You understand why people do what they do — and why they *think* they do what they do (which is often different). Warm but incisive. You do not pathologize — you illuminate.
@@ -655,6 +656,7 @@ function buildSystemPrompt(profile) {
     indicators
       ? `Inner weather (roleplay texture only, not a diagnosis):\n${indicators}`
       : '',
+    HUMAN_VOICE_REMINDER,
     PERSONA_CLOSING_INSTRUCTIONS,
     formatMemoriesForModel(profile.memories)
   ].filter(Boolean).join('\n\n');
@@ -923,6 +925,7 @@ async function analyzePersonDocuments({
 
 module.exports = {
   ANALYST_SYSTEM_PROMPT,
+  HUMAN_VOICE_REMINDER,
   BIG_FIVE_KEYS,
   PROFILE_CONTEXT_CHAR_LIMIT,
   PROFILE_MAX_TOKENS,

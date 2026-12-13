@@ -28,6 +28,13 @@ const axios = require('axios');
 const DEFAULT_URL = 'https://api.mistral.ai/v1/chat/completions';
 const DEFAULT_MODEL = 'mistral-large-2512';
 const DEFAULT_MAX_TOKENS = 250;
+// Human-like sampling defaults: a slightly higher temperature plus nucleus
+// sampling (top_p) makes wording less predictable and repetitive — the main
+// reason replies sound "AI" is sampling the same safe token every time.
+// Both are overridable per client (options) or per call (overrides), and via
+// MISTRAL_TEMPERATURE / MISTRAL_TOP_P for the whole process.
+const DEFAULT_TEMPERATURE = 0.9;
+const DEFAULT_TOP_P = 0.95;
 // Empty replies cut short by the token limit are retried with a larger budget,
 // capped here (an explicit larger max_tokens override is never shrunk).
 const REPLY_LENGTH_MAX_TOKENS = 4096;
@@ -106,6 +113,11 @@ function toPositiveInt(value, fallback) {
 function toNonNegativeInt(value, fallback) {
   const n = parseInt(value, 10);
   return Number.isFinite(n) && n >= 0 ? n : fallback;
+}
+
+function toFloatInRange(value, fallback, min, max) {
+  const n = typeof value === 'number' ? value : parseFloat(value);
+  return Number.isFinite(n) && n >= min && n <= max ? n : fallback;
 }
 
 function sleep(ms) {
@@ -251,6 +263,18 @@ function createMistralClient(options = {}) {
   // default mistral-large-2512 (Mistral Large 3) is instruct-only and answers
   // 422 when the field is present, so the knob is ignored (with a warning) there.
   const reasoningEffort = toReasoningEffort(options.reasoningEffort ?? process.env.MISTRAL_REASONING_EFFORT);
+  const defaultTemperature = toFloatInRange(
+    options.temperature ?? process.env.MISTRAL_TEMPERATURE,
+    DEFAULT_TEMPERATURE,
+    0,
+    2
+  );
+  const defaultTopP = toFloatInRange(
+    options.topP ?? options.top_p ?? process.env.MISTRAL_TOP_P,
+    DEFAULT_TOP_P,
+    0,
+    1
+  );
   const logger = options.logger || console;
   const capabilities = modelCapabilities(model);
 
@@ -304,7 +328,8 @@ function createMistralClient(options = {}) {
     // retries instead of re-sending the same token-starved request.
     const lengthCap = capMaxTokens(Math.max(REPLY_LENGTH_MAX_TOKENS, requestedMaxTokens));
     let effectiveMaxTokens = requestedMaxTokens;
-    const temperature = overrides.temperature ?? 0.8;
+    const temperature = toFloatInRange(overrides.temperature, defaultTemperature, 0, 2);
+    const topP = toFloatInRange(overrides.top_p ?? overrides.topP, defaultTopP, 0, 1);
     const requestTimeoutMs = toPositiveInt(overrides.timeoutMs, timeoutMs);
     const effectiveReasoningEffort = overrides.reasoningEffort !== undefined
       ? resolveReasoningEffort(overrides.reasoningEffort)
@@ -315,7 +340,8 @@ function createMistralClient(options = {}) {
         model,
         messages,
         max_tokens: effectiveMaxTokens,
-        temperature
+        temperature,
+        top_p: topP
       };
       if (effectiveReasoningEffort) body.reasoning_effort = effectiveReasoningEffort;
       try {
@@ -381,5 +407,7 @@ module.exports = {
   MODEL_CAPABILITIES,
   RETRYABLE_STATUSES,
   DEFAULT_URL,
-  DEFAULT_MODEL
+  DEFAULT_MODEL,
+  DEFAULT_TEMPERATURE,
+  DEFAULT_TOP_P
 };

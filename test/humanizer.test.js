@@ -19,7 +19,7 @@ test('humanizer keeps the original actions and sentence order intact', () => {
 
   assert.equal(
     humanizeText(input),
-    "Now, I'm going to grab the ropes. Also, you're not getting past me."
+    "Now, I'm going to grab the ropes. Also, you aren't getting past me."
   );
 });
 
@@ -52,5 +52,53 @@ test('humanizer leaves citation markers pointing at the same sources', () => {
   assert.equal(
     humanizeText(input),
     "I'm not guessing here: the ridge slipped twice [1], and I'll cite it again [12] below."
+  );
+});
+
+test('humanizer strips AI self-reference and essay connectors', () => {
+  assert.equal(
+    humanizeText('As an AI language model, I cannot help with that. Furthermore, I will not do it.'),
+    "I can't help with that. Plus, I won't do it."
+  );
+  assert.equal(
+    humanizeText('Moreover, you have been warned. Therefore, I will not back down.'),
+    "Plus, you've been warned. So, I won't back down."
+  );
+});
+
+test('humanizer contracts the full verb set a person would contract', () => {
+  assert.equal(
+    humanizeText('I have been here. You have been here. He has been here. She has been here.'),
+    "I've been here. You've been here. He's been here. She's been here."
+  );
+  assert.equal(
+    humanizeText('You would not believe it. He could not move. She should not stay.'),
+    "You wouldn't believe it. He couldn't move. She shouldn't stay."
+  );
+  assert.equal(
+    humanizeText('Let us go. Who is ready? Where is the rope? How is it going?'),
+    "Let's go. Who's ready? Where's the rope? How's it going?"
+  );
+  assert.equal(
+    humanizeText('You will fall. He will rise. It will hurt.'),
+    "You'll fall. He'll rise. It'll hurt."
+  );
+});
+
+test('humanizer capitalizes the sentence after dropping boilerplate and fixes lowercase i', () => {
+  assert.equal(
+    humanizeText('It is important to note that the ridge slipped. i am still here.'),
+    'The ridge slipped. I\'m still here.'
+  );
+  assert.equal(
+    humanizeText('It is worth noting that i will not quit.'),
+    'I won\'t quit.'
+  );
+});
+
+test('humanizer swaps formal intensifiers and delve for plain words', () => {
+  assert.equal(
+    humanizeText('This is extremely painful. Let us delve into it.'),
+    "This is really painful. Let's dig into it."
   );
 });

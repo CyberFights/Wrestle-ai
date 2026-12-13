@@ -50,6 +50,12 @@ Optional:
   (5xx, e.g. the 503 Mistral returns when overloaded), timeouts and connection
   errors, and received-but-empty completions (see "empty or malformed reply" below) —
   with exponential backoff. Permanent client errors (400/401/…) fail immediately.
+- `MISTRAL_TEMPERATURE` — sampling temperature for chat/battle replies (default `0.9`, range `0`–`2`).
+  Higher values vary wording more (less repetitive, more human); lower values are steadier.
+  Per-call `temperature` overrides win over this.
+- `MISTRAL_TOP_P` — nucleus sampling for chat/battle replies (default `0.95`, range `0`–`1`).
+  Together with temperature this is the main lever against "same safe sentence every turn".
+  Per-call `top_p` overrides win over this.
 - `REQUEST_BODY_LIMIT` — maximum HTTP request body size accepted by the API (default `1mb`).
 - `RESPONSE_HUMANIZER_ENABLED` — enable the built-in, local response humanizer (default `true`).
   Set to `false` to return the model wording untouched by default; a request's `humanize`
@@ -244,9 +250,41 @@ Each damage object contains `health`, `stamina`, and `bodyPart`, and is zeroed w
 Both `POST /wrestling_bot` and `POST /wrestling_chat` pass successful model text through a
 small local humanizer by default. It is **free**: it has no external service, API key,
 account, network request, or per-response charge. The humanizer only makes conservative
-wording changes such as turning formal phrasing into contractions; it does not generate new
-moves, alter the response order, or take control of the opponent. URLs and inline/fenced
-code are preserved as-is.
+wording changes; it does not generate new moves, alter the response order, or take control
+of the opponent. URLs, inline/fenced code, and `[1]`-style citation markers are preserved
+as-is.
+
+What the humanizer does (all deterministic, no extra model call):
+
+- drops AI / essay boilerplate (`As an AI …`, `It is important to note that …`,
+  `In conclusion`, …) and re-capitalizes the sentence that follows
+- swaps formal connectors for spoken ones (`furthermore` → `Plus,`, `therefore` → `So,`,
+  `delve` → `dig`, `extremely` → `really`, …)
+- contracts the full set a person would contract (`I have` → `I've`, `you would not` →
+  `you wouldn't`, `let us` → `let's`, `who is` → `who's`, `you will` → `you'll`, …),
+  with negatives resolved before positives so `you would not` never becomes `you'd not`
+- tidies lowercase `i` → `I` and stray space before punctuation
+
+What makes replies sound human beyond the humanizer (prompt + sampling, no extra cost):
+
+- **Voice prompts, not just rules.** The battle and chat system prompts now carry a
+  `Human voice` block: mix short fragments with longer sentences, never start every
+  sentence with `I`, vary openers turn to turn, mirror the user's energy/length, show
+  fatigue in the voice when health/stamina is low, and match a short example line's
+  feel without copying it. Persona prompts built by `buildSystemPrompt` get the same
+  reminder (`HUMAN_VOICE_REMINDER`) on top of the person's own speech patterns,
+  catchphrases, and example lines.
+- **Sampling.** Defaults are `temperature 0.9` + `top_p 0.95` (see `MISTRAL_TEMPERATURE`
+  / `MISTRAL_TOP_P` above). The old fixed `0.8` with no `top_p` sampled the same safe
+  token too often, which reads as repetitive and robotic even when the prompt is good.
+- **Anti-robot bans in the prompt.** No `furthermore` / `moreover` / `delve` /
+  `it is important to note` / `as an AI`, no bullet lists or perfect 3-point structure
+  unless asked — the humanizer is a backstop, the prompt is the first line of defence.
+
+If replies still feel flat, tune in this order: (1) raise `MISTRAL_TEMPERATURE` toward
+`1.0`–`1.1`, (2) check the persona's `speech_patterns` / example lines — a thin profile
+gives a thin voice, (3) only then consider a second model pass, which costs latency and
+money on every turn and can invent moves the sanitizer then has to clean up.
 
 To bypass it for one response, send `humanize: false` (or `humanize: 'false'` for a
 form-encoded request). The `RESPONSE_HUMANIZER_ENABLED=false` environment variable changes

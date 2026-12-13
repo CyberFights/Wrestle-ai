@@ -686,7 +686,8 @@ test('POST /wrestling_chat success contract is unchanged', async () => {
 
   const payload = mistralRequests[mistralRequests.length - 1].body;
   assert.equal(payload.max_tokens, 250);
-  assert.equal(payload.temperature, 0.8);
+  assert.equal(payload.temperature, 0.9);
+  assert.equal(payload.top_p, 0.95);
   assert.equal(payload.model, DEFAULT_MODEL, 'chat uses the configured Mistral model');
   assert.ok(mistralRequests.length > before);
 });

@@ -372,7 +372,8 @@ test('drops reasoning_effort for mistral-large-2512, which does not accept it', 
   // Other request fields are still sent as usual.
   assert.equal(stub.requests[0].body.model, 'mistral-large-2512');
   assert.equal(stub.requests[0].body.max_tokens, 250);
-  assert.equal(stub.requests[0].body.temperature, 0.8);
+  assert.equal(stub.requests[0].body.temperature, 0.9);
+  assert.equal(stub.requests[0].body.top_p, 0.95);
 });
 
 test('drops a reasoning_effort value the model does not publish', async t => {
